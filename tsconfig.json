@@ -1,0 +1,46 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "target": "ES6",
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": [
+        "./src/render/*",
+      ],
+      "@novnc/novnc/*": ["./node_modules/@novnc/novnc/lib/*"]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/render/**/*.ts",
+    "src/render/**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts",
+    "dist/render/types/**/*.ts",
+    "dist/render/dev/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "src/main",
+    "src/preload"
+  ]
+}
