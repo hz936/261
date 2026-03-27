@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Linux 服务器日志诊断工具</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --bg2: #161b22;
+    --bg3: #21262d;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --text-dim: #8b949e;
+    --green: #3fb950;
+    --blue: #58a6ff;
+    --yellow: #d29922;
+    --red: #f85149;
+    --orange: #e3b341;
+    --purple: #bc8cff;
+    --accent: #238636;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Cascadia Code', 'Consolas', monospace;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    font-size: 14px;
+  }
+  header {
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  header h1 { font-size: 16px; color: var(--blue); }
+  header span { color: var(--text-dim); font-size: 13px; }
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    height: calc(100vh - 53px);
+  }
+  .sidebar {
+    background: var(--bg2);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .main {
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+  }
+  .card-title {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-dim);
+    margin-bottom: 12px;
+  }
+  label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; margin-top: 10px; }
+  label:first-of-type { margin-top: 0; }
+  input, textarea, select {
+    width: 100%;
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--blue); }
+  textarea { resize: vertical; }
+  .row { display: grid; grid-template-columns: 1fr 80px; gap: 8px; }
+  .auth-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+  .tab-btn {
+    padding: 5px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 12px;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  .tab-btn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .auth-panel { display: none; }
+  .auth-panel.active { display: block; }
+  .btn {
+    width: 100%;
+    padding: 9px 16px;
+    border-radius: 6px;
+    border: none;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    transition: all 0.15s;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #2ea043; }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-secondary { background: var(--bg3); color: var(--text); border: 1px solid var(--border); }
+  .btn-secondary:hover { border-color: var(--blue); color: var(--blue); }
+  .btn-sm {
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg3);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  .btn-sm:hover { border-color: var(--blue); color: var(--blue); }
+  .btn-danger { background: #b91c1c; color: #fff; border: none; }
+  .btn-danger:hover { background: var(--red); }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .tag {
+    padding: 3px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .tag:hover { border-color: var(--blue); color: var(--blue); }
+  /* Progress timeline */
+  .timeline { display: flex; flex-direction: column; gap: 0; }
+  .tl-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 0;
+    position: relative;
+  }
+  .tl-item:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    left: 11px;
+    top: 34px;
+    width: 2px;
+    height: calc(100% - 14px);
+    background: var(--border);
+  }
+  .tl-dot {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    background: var(--bg3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    flex-shrink: 0;
+    transition: all 0.3s;
+  }
+  .tl-dot.active { border-color: var(--blue); background: var(--blue); animation: pulse 1.2s infinite; }
+  .tl-dot.done { border-color: var(--green); background: var(--green); color: #fff; }
+  .tl-dot.error { border-color: var(--red); background: var(--red); color: #fff; }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.5; } }
+  .tl-content { flex: 1; padding-top: 2px; }
+  .tl-label { font-size: 13px; color: var(--text); }
+  .tl-sub { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+  /* Command list */
+  .cmd-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+  .cmd-item {
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 5px 10px;
+    font-size: 12px;
+    color: var(--green);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cmd-item::before { content: '$'; color: var(--text-dim); }
+  /* Log output */
+  .log-block {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 200px;
+    overflow-y: auto;
+    margin-top: 6px;
+  }
+  .log-block.expanded { max-height: none; }
+  /* Collapsible */
+  details { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  details summary {
+    padding: 10px 14px;
+    cursor: pointer;
+    background: var(--bg3);
+    font-size: 13px;
+    user-select: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  details summary:hover { background: var(--border); }
+  details > div { padding: 12px; }
+  /* Root cause card */
+  .root-cause-card {
+    border: 1px solid var(--blue);
+    border-radius: 8px;
+    padding: 16px;
+    background: rgba(88, 166, 255, 0.05);
+  }
+  .root-cause-card .rc-title { color: var(--blue); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; }
+  .root-cause-card .rc-text { font-size: 14px; line-height: 1.6; }
+  .confidence {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    margin-left: 8px;
+  }
+  .confidence.high { background: rgba(63,185,80,0.15); color: var(--green); }
+  .confidence.medium { background: rgba(210,153,34,0.15); color: var(--yellow); }
+  .confidence.low { background: rgba(248,81,73,0.15); color: var(--red); }
+  /* Solution cards */
+  .solution-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .solution-header {
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .solution-title { font-size: 14px; font-weight: 500; }
+  .risk-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    flex-shrink: 0;
+  }
+  .risk-safe { background: rgba(63,185,80,0.15); color: var(--green); }
+  .risk-moderate { background: rgba(210,153,34,0.15); color: var(--yellow); }
+  .risk-destructive { background: rgba(248,81,73,0.15); color: var(--red); }
+  .solution-body { padding: 12px 16px; border-top: 1px solid var(--border); }
+  .solution-desc { font-size: 13px; color: var(--text-dim); margin-bottom: 10px; line-height: 1.5; }
+  .solution-cmds { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+  .solution-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    margin-top: 6px;
+  }
+  .downtime-info { font-size: 11px; color: var(--text-dim); }
+  .fix-result {
+    margin-top: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-size: 11px;
+  }
+  .fix-result.success { border-color: var(--green); }
+  .fix-result.error { border-color: var(--red); }
+  /* Connection status */
+  .conn-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
+  .dot.ok { background: var(--green); }
+  .dot.fail { background: var(--red); }
+  /* Modal */
+  .modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.7);
+    z-index: 100;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-overlay.open { display: flex; }
+  .modal {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 560px;
+    width: 90%;
+    max-height: 80vh;
+    overflow-y: auto;
+  }
+  .modal h3 { font-size: 16px; margin-bottom: 8px; }
+  .modal p { font-size: 13px; color: var(--text-dim); margin-bottom: 14px; }
+  .modal-cmds { display: flex; flex-direction: column; gap: 4px; margin-bottom: 16px; }
+  .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+  .modal-actions .btn { width: auto; }
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+  /* Hidden */
+  .hidden { display: none !important; }
+  /* Affected components */
+  .component-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .component-tag {
+    padding: 3px 10px;
+    border-radius: 12px;
+    background: rgba(188,140,255,0.12);
+    border: 1px solid rgba(188,140,255,0.3);
+    color: var(--purple);
+    font-size: 11px;
+  }
+  .section-title { font-size: 13px; font-weight: 500; color: var(--text-dim); margin-bottom: 8px; }
+  /* ── Agent mode ── */
+  .agent-step { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .agent-step:last-child { border-bottom: none; }
+  .agent-step-header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .agent-step-num { font-size: 11px; color: var(--text-dim); min-width: 44px; }
+  .agent-badge { font-size: 11px; padding: 2px 7px; border-radius: 4px; font-weight: 500; }
+  .agent-badge.thinking { background: rgba(88,166,255,0.12); color: var(--blue); }
+  .agent-badge.command  { background: rgba(63,185,80,0.12);  color: var(--green); }
+  .agent-badge.result   { background: rgba(139,148,158,0.12); color: var(--text-dim); }
+  .agent-reason { font-size: 12px; color: var(--text-dim); margin: 3px 0 5px 52px; font-style: italic; }
+  .agent-cmd-line { font-size: 12px; color: var(--green); background: var(--bg3); padding: 5px 10px; border-radius: 4px; margin: 3px 0; white-space: pre-wrap; word-break: break-all; }
+  .agent-output { font-size: 11px; color: var(--text-dim); background: var(--bg3); padding: 6px 10px; border-radius: 4px; margin-top: 4px; max-height: 120px; overflow: hidden; white-space: pre-wrap; word-break: break-all; cursor: pointer; }
+  .agent-output.expanded { max-height: none; }
+  .agent-output-toggle { font-size: 11px; color: var(--blue); cursor: pointer; margin-top: 3px; }
+  .agent-start-msg { font-size: 13px; color: var(--text-dim); padding: 8px 0; }
+  .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--blue); border-radius: 50%; animation: spin 0.7s linear infinite; margin-right: 6px; vertical-align: middle; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  /* ── Trace result card ── */
+  .trace-status-card { border-radius: 8px; padding: 18px 20px; margin-bottom: 16px; border: 1px solid; }
+  .trace-status-card.success { background: rgba(63,185,80,0.08); border-color: rgba(63,185,80,0.4); }
+  .trace-status-card.failed  { background: rgba(248,81,73,0.08);  border-color: rgba(248,81,73,0.4); }
+  .trace-status-card.partial { background: rgba(210,153,34,0.08); border-color: rgba(210,153,34,0.4); }
+  .trace-status-card.unknown { background: rgba(139,148,158,0.08);border-color: rgba(139,148,158,0.4); }
+  .trace-status-icon { font-size: 28px; margin-bottom: 8px; }
+  .trace-status-label { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+  .trace-status-card.success .trace-status-label { color: var(--green); }
+  .trace-status-card.failed  .trace-status-label { color: var(--red); }
+  .trace-status-card.partial .trace-status-label { color: var(--yellow); }
+  .trace-status-card.unknown .trace-status-label { color: var(--text-dim); }
+  .trace-summary { font-size: 14px; color: var(--text); line-height: 1.6; }
+  .trace-details { font-size: 13px; color: var(--text-dim); margin-top: 10px; line-height: 1.7; border-top: 1px solid var(--border); padding-top: 10px; }
+  .trace-timeline { margin: 16px 0; }
+  .tl-row { display: flex; gap: 12px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .tl-row:last-child { border-bottom: none; }
+  .tl-time { color: var(--blue); min-width: 68px; font-family: monospace; }
+  .tl-event { color: var(--text); }
+  .trace-keylogs { margin-top: 14px; }
+  .trace-keylogs-title { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+  .trace-logline { font-size: 11px; color: var(--text-dim); background: var(--bg3); padding: 4px 10px; border-radius: 4px; margin-bottom: 3px; white-space: pre-wrap; word-break: break-all; font-family: monospace; }
+  .trace-suggest { margin-top: 14px; padding: 10px 14px; background: rgba(210,153,34,0.08); border: 1px solid rgba(210,153,34,0.3); border-radius: 6px; font-size: 13px; color: var(--yellow); line-height: 1.6; }
+</style>
+</head>
+<body>
+
+<header>
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#58a6ff" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M6 8l3 3-3 3"/><path d="M12 13h4"/></svg>
+  <h1>Linux 服务器日志诊断工具</h1>
+  <span>SSH + Claude AI 根因分析</span>
+</header>
+
+<div class="layout">
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <!-- Auth Token -->
+    <div class="card">
+      <div class="card-title">API Key</div>
+      <label>NVIDIA API Key
+        <span style="color:var(--text-dim); font-weight:normal; font-size:11px; margin-left:4px;">（仅存本地，不上传服务器）</span>
+      </label>
+      <input id="authToken" type="password" placeholder="nvapi-...">
+      <div style="margin-top:6px; font-size:11px; color:var(--text-dim); line-height:1.5;">
+        获取方式：<a href="https://integrate.api.nvidia.com/" target="_blank" style="color:var(--blue);">integrate.api.nvidia.com</a> → Get API Key
+      </div>
+    </div>
+
+    <!-- SSH Config -->
+    <div class="card" id="sshCard">
+      <div class="card-title">服务器配置</div>
+      <div class="row">
+        <div>
+          <label>主机地址</label>
+          <input id="sshHost" type="text" placeholder="192.168.3.x" value="">
+        </div>
+        <div>
+          <label>端口</label>
+          <input id="sshPort" type="number" placeholder="22" value="22">
+        </div>
+      </div>
+      <label>用户名</label>
+      <input id="sshUser" type="text" placeholder="root">
+      <div class="auth-tabs" style="margin-top:12px;">
+        <button class="tab-btn active" onclick="switchAuth('password')">密码</button>
+        <button class="tab-btn" onclick="switchAuth('key')">私钥</button>
+      </div>
+      <div id="auth-password" class="auth-panel active">
+        <label>密码</label>
+        <input id="sshPassword" type="password" placeholder="服务器密码">
+      </div>
+      <div id="auth-key" class="auth-panel">
+        <label>私钥内容（PEM 格式）</label>
+        <textarea id="sshKey" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
+        <label>私钥密码（可选）</label>
+        <input id="sshPassphrase" type="password" placeholder="留空如果无密码">
+      </div>
+      <div style="margin-top:12px; display:flex; gap:8px;">
+        <button class="btn btn-secondary" onclick="testConnection()" id="testBtn">测试连接</button>
+      </div>
+      <div class="conn-status hidden" id="connStatus">
+        <div class="dot" id="connDot"></div>
+        <span id="connMsg"></span>
+      </div>
+    </div><!-- end sshCard -->
+
+    <!-- Symptom input -->
+    <div class="card" style="flex:1; display:flex; flex-direction:column; gap:10px;">
+      <!-- App context -->
+      <div>
+        <div class="card-title">应用上下文（可选）</div>
+        <textarea id="appContext" rows="3" placeholder="描述你的业务系统，帮助 AI 理解业务日志。例如：&#10;教育终端管理平台，支持远程创建桌面、还原磁盘、推送任务。&#10;icsServer 容器负责处理终端控制指令。"></textarea>
+      </div>
+
+      <!-- Mode tabs -->
+      <div>
+        <div class="card-title">诊断模式</div>
+        <div class="auth-tabs">
+          <button class="tab-btn active" id="modeTabSsh" onclick="switchMode('ssh')">SSH 采集日志</button>
+          <button class="tab-btn" id="modeTabPaste" onclick="switchMode('paste')">粘贴日志</button>
+        </div>
+      </div>
+
+
+      <!-- Operation input -->
+      <div>
+        <div class="card-title">操作描述</div>
+        <textarea id="symptomInput" rows="4" placeholder="描述你做了什么操作，例如：&#10;- 删除了虚拟机 AA-001&#10;- 创建桌面 classroom-B，但好像没成功&#10;- 还原终端 PC-003 到快照&#10;- 推送任务到第三排终端"></textarea>
+        <div class="tags" style="margin-top:8px;">
+          <div class="tag" onclick="addTag('删除虚拟机 ')">🗑️ 删除虚拟机</div>
+          <div class="tag" onclick="addTag('创建虚拟机 ')">🖥️ 创建虚拟机</div>
+          <div class="tag" onclick="addTag('还原终端快照 ')">↩️ 还原快照</div>
+          <div class="tag" onclick="addTag('推送任务到终端 ')">📤 推送任务</div>
+          <div class="tag" onclick="addTag('重启终端 ')">🔄 重启终端</div>
+          <div class="tag" onclick="addTag('修改终端配置 ')">🔧 修改配置</div>
+          <div class="tag" onclick="addTag('批量操作终端，部分失败')">📋 批量操作</div>
+        </div>
+      </div>
+
+      <!-- Paste mode textarea -->
+      <div id="pasteModeArea" class="hidden">
+        <div class="card-title">粘贴日志内容</div>
+        <textarea id="pastedLogs" rows="8" placeholder="将日志内容粘贴到这里...&#10;支持任意格式：应用日志、系统日志、错误信息等"></textarea>
+      </div>
+
+      <button class="btn btn-primary" id="diagnoseBtn" onclick="startDiagnosis()">
+        追溯日志
+      </button>
+    </div>
+  </div>
+
+  <!-- Main panel -->
+  <div class="main" id="mainPanel">
+    <!-- Placeholder -->
+    <div id="placeholder" class="card" style="text-align:center; padding:40px; color:var(--text-dim);">
+      <div style="font-size:48px; margin-bottom:16px;">🔍</div>
+      <div style="font-size:16px; margin-bottom:8px;">配置服务器并描述问题</div>
+      <div style="font-size:13px;">描述你做了什么操作，AI 自动追溯 /var/log/ics/ 及系统日志，返回成功/失败详情</div>
+    </div>
+
+    <!-- Progress timeline -->
+    <div id="progressSection" class="card hidden">
+      <div class="card-title">诊断进度</div>
+      <div class="timeline">
+        <div class="tl-item">
+          <div class="tl-dot" id="dot1">1</div>
+          <div class="tl-content">
+            <div class="tl-label">连接服务器</div>
+            <div class="tl-sub" id="sub1">等待中</div>
+          </div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-dot" id="dot2">2</div>
+          <div class="tl-content">
+            <div class="tl-label">生成诊断命令</div>
+            <div class="tl-sub" id="sub2">等待中</div>
+          </div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-dot" id="dot3">3</div>
+          <div class="tl-content">
+            <div class="tl-label">执行命令收集日志</div>
+            <div class="tl-sub" id="sub3">等待中</div>
+          </div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-dot" id="dot4">4</div>
+          <div class="tl-content">
+            <div class="tl-label">AI 分析日志</div>
+            <div class="tl-sub" id="sub4">等待中</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Agent investigation (deep mode) -->
+    <div id="agentSection" class="card hidden">
+      <div class="card-title" style="display:flex; align-items:center; justify-content:space-between;">
+        <span>深度追踪过程</span>
+        <span id="agentStepCount" style="font-size:12px; color:var(--text-dim);"></span>
+      </div>
+      <div id="agentSteps"></div>
+    </div>
+
+    <!-- Commands executed -->
+    <div id="commandsSection" class="card hidden">
+      <details open>
+        <summary>
+          <span>执行的诊断命令</span>
+          <span id="cmdCount" style="font-size:12px; color:var(--text-dim);"></span>
+        </summary>
+        <div>
+          <div class="cmd-list" id="cmdList"></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Log excerpts -->
+    <div id="logsSection" class="card hidden">
+      <details>
+        <summary>
+          <span>日志摘录</span>
+          <span style="font-size:12px; color:var(--text-dim);">点击展开</span>
+        </summary>
+        <div id="logsContent"></div>
+      </details>
+    </div>
+
+    <!-- Root cause -->
+    <div id="resultSection" class="hidden">
+      <div class="root-cause-card" id="rootCauseCard">
+        <div class="rc-title">
+          根因分析
+          <span class="confidence" id="confidenceBadge"></span>
+        </div>
+        <div class="rc-text" id="rootCauseText"></div>
+        <div id="affectedComponents" class="component-tags" style="margin-top:12px;"></div>
+        <div id="additionalInfo" style="margin-top:12px; font-size:12px; color:var(--text-dim); line-height:1.5;"></div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <div class="section-title">解决方案建议</div>
+        <div id="solutionsList" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
+    </div>
+
+    <!-- Trace result -->
+    <div id="traceSection" class="hidden"></div>
+
+    <!-- Error state -->
+    <div id="errorSection" class="card hidden" style="border-color:var(--red);">
+      <div style="color:var(--red); margin-bottom:8px;">追溯失败</div>
+      <div id="errorMsg" style="font-size:13px; color:var(--text-dim);"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm modal -->
+<div class="modal-overlay" id="fixModal">
+  <div class="modal">
+    <h3>确认执行修复命令</h3>
+    <p id="fixModalDesc">以下命令将在服务器上执行，请确认：</p>
+    <div class="modal-cmds" id="fixModalCmds"></div>
+    <div id="fixWarning" style="font-size:12px; color:var(--yellow); margin-bottom:14px;"></div>
+    <div class="modal-actions">
+      <button class="btn btn-secondary" onclick="closeFixModal()">取消</button>
+      <button class="btn btn-danger" onclick="confirmFix()" id="confirmFixBtn">确认执行</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── State ───────────────────────────────────────────────────────────────────
+let currentSshConfig = null;
+let pendingFixCommands = null;
+let pendingFixCardId = null;
+let authType = 'password';
+let diagMode = 'ssh'; // 'ssh' | 'paste'
+
+// ─── Mode switching ───────────────────────────────────────────────────────────
+function switchMode(mode) {
+  diagMode = mode;
+  document.getElementById('modeTabSsh').classList.toggle('active', mode === 'ssh');
+  document.getElementById('modeTabPaste').classList.toggle('active', mode === 'paste');
+  document.getElementById('pasteModeArea').classList.toggle('hidden', mode !== 'paste');
+  document.getElementById('sshCard').style.display = mode === 'ssh' ? '' : 'none';
+  // Deep mode only works with SSH
+  document.getElementById('strategyCard').style.display = mode === 'ssh' ? '' : 'none';
+}
+
+
+// ─── Persist SSH config (no password) ────────────────────────────────────────
+function saveConfig() {
+  const cfg = {
+    host: document.getElementById('sshHost').value,
+    port: document.getElementById('sshPort').value,
+    username: document.getElementById('sshUser').value,
+  };
+  localStorage.setItem('sshConfig', JSON.stringify(cfg));
+  // Save token too (user opted in by entering it)
+  const tok = document.getElementById('authToken').value;
+  if (tok) localStorage.setItem('authToken', tok);
+}
+
+function loadConfig() {
+  try {
+    const cfg = JSON.parse(localStorage.getItem('sshConfig') || '{}');
+    if (cfg.host) document.getElementById('sshHost').value = cfg.host;
+    if (cfg.port) document.getElementById('sshPort').value = cfg.port;
+    if (cfg.username) document.getElementById('sshUser').value = cfg.username;
+  } catch {}
+  const tok = localStorage.getItem('authToken');
+  if (tok) document.getElementById('authToken').value = tok;
+}
+
+['sshHost', 'sshPort', 'sshUser', 'authToken'].forEach(id =>
+  document.getElementById(id).addEventListener('change', saveConfig)
+);
+
+// ─── Auth tabs ────────────────────────────────────────────────────────────────
+function switchAuth(type) {
+  authType = type;
+  document.querySelectorAll('.tab-btn').forEach((b, i) => {
+    b.classList.toggle('active', (i === 0 && type === 'password') || (i === 1 && type === 'key'));
+  });
+  document.getElementById('auth-password').classList.toggle('active', type === 'password');
+  document.getElementById('auth-key').classList.toggle('active', type === 'key');
+}
+
+// ─── Get SSH config from form ─────────────────────────────────────────────────
+function getSshConfig() {
+  const cfg = {
+    host: document.getElementById('sshHost').value.trim(),
+    port: document.getElementById('sshPort').value || '22',
+    username: document.getElementById('sshUser').value.trim() || 'root',
+    authType,
+  };
+  if (authType === 'key') {
+    cfg.privateKey = document.getElementById('sshKey').value.trim();
+    cfg.passphrase = document.getElementById('sshPassphrase').value;
+  } else {
+    cfg.password = document.getElementById('sshPassword').value;
+  }
+  return cfg;
+}
+
+// ─── Tags ─────────────────────────────────────────────────────────────────────
+function addTag(text) {
+  const el = document.getElementById('symptomInput');
+  el.value = text;
+  el.focus();
+}
+
+// ─── Test connection ──────────────────────────────────────────────────────────
+async function testConnection() {
+  const btn = document.getElementById('testBtn');
+  const statusEl = document.getElementById('connStatus');
+  const dotEl = document.getElementById('connDot');
+  const msgEl = document.getElementById('connMsg');
+  const cfg = getSshConfig();
+
+  if (!cfg.host) { alert('请输入服务器地址'); return; }
+
+  btn.disabled = true;
+  btn.textContent = '连接中...';
+  statusEl.classList.remove('hidden');
+  dotEl.className = 'dot';
+  msgEl.textContent = '正在连接...';
+
+  try {
+    const res = await fetch('/api/test-connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sshConfig: cfg }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      dotEl.className = 'dot ok';
+      msgEl.textContent = '连接成功';
+    } else {
+      dotEl.className = 'dot fail';
+      msgEl.textContent = data.error || '连接失败';
+    }
+  } catch (e) {
+    dotEl.className = 'dot fail';
+    msgEl.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '测试连接';
+  }
+}
+
+// ─── Timeline helpers ─────────────────────────────────────────────────────────
+function setStep(step, state, subText) {
+  const dot = document.getElementById('dot' + step);
+  const sub = document.getElementById('sub' + step);
+  dot.className = 'tl-dot ' + state;
+  if (state === 'done') dot.textContent = '✓';
+  else if (state === 'error') dot.textContent = '✕';
+  else dot.textContent = step;
+  if (subText) sub.textContent = subText;
+}
+
+function resetTimeline() {
+  for (let i = 1; i <= 4; i++) {
+    document.getElementById('dot' + i).className = 'tl-dot';
+    document.getElementById('dot' + i).textContent = i;
+    document.getElementById('sub' + i).textContent = '等待中';
+  }
+}
+
+// ─── Main diagnosis ───────────────────────────────────────────────────────────
+async function startDiagnosis() {
+  const symptom = document.getElementById('symptomInput').value.trim();
+  const appContext = document.getElementById('appContext').value.trim();
+
+  if (!symptom) { alert('请描述问题症状'); return; }
+
+  let fetchUrl, body;
+  const authToken = document.getElementById('authToken').value.trim();
+  if (diagMode === 'paste') {
+    const pastedLogs = document.getElementById('pastedLogs').value.trim();
+    if (!pastedLogs) { alert('请粘贴日志内容'); return; }
+    fetchUrl = '/api/diagnose-paste';
+    body = { symptom, appContext, pastedLogs, authToken };
+  } else {
+    const cfg = getSshConfig();
+    if (!cfg.host) { alert('请输入服务器地址'); return; }
+    currentSshConfig = cfg;
+    fetchUrl = '/api/trace-operation';
+    body = { operation: symptom, appContext, sshConfig: cfg, authToken };
+  }
+
+  const btn = document.getElementById('diagnoseBtn');
+  btn.disabled = true;
+  btn.textContent = '诊断中...';
+
+  // Reset UI
+  const isSsh = diagMode === 'ssh';
+  document.getElementById('placeholder').classList.add('hidden');
+  document.getElementById('progressSection').classList.toggle('hidden', isSsh);
+  document.getElementById('agentSection').classList.toggle('hidden', !isSsh);
+  document.getElementById('commandsSection').classList.add('hidden');
+  document.getElementById('logsSection').classList.add('hidden');
+  document.getElementById('resultSection').classList.add('hidden');
+  document.getElementById('traceSection').classList.add('hidden');
+  document.getElementById('errorSection').classList.add('hidden');
+  if (isSsh) {
+    document.getElementById('agentSteps').innerHTML = '';
+    document.getElementById('agentStepCount').textContent = '';
+  } else {
+    resetTimeline();
+  }
+
+  try {
+    const response = await fetch(fetchUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          try {
+            const event = JSON.parse(line.slice(6));
+            handleEvent(event);
+          } catch {}
+        }
+      }
+    }
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = diagMode === 'ssh' ? '追溯日志' : '开始分析';
+  }
+}
+
+function handleEvent(event) {
+  switch (event.type) {
+    // ── Quick mode ──
+    case 'progress': {
+      const step = event.step;
+      for (let i = 1; i < step; i++) setStep(i, 'done');
+      setStep(step, 'active', event.message);
+      break;
+    }
+    case 'commands_ready': {
+      setStep(2, 'done', `生成了 ${event.commands.length} 条命令`);
+      showCommands(event.commands);
+      break;
+    }
+    case 'logs_ready': {
+      setStep(3, 'done', `${event.results.length} 条命令执行完毕`);
+      showLogs(event.results);
+      break;
+    }
+    // ── Deep / agent mode ──
+    case 'agent_start': {
+      appendAgentMsg(event.message);
+      break;
+    }
+    case 'step_thinking': {
+      appendAgentThinking(event.stepNum);
+      break;
+    }
+    case 'step_command': {
+      updateAgentCommand(event.stepNum, event.command, event.reason);
+      break;
+    }
+    case 'step_result': {
+      appendAgentResult(event.stepNum, event.command, event.stdout, event.stderr, event.exitCode);
+      updateStepCount(event.stepNum);
+      break;
+    }
+    // ── Paste mode analysis done ──
+    case 'complete': {
+      setStep(4, 'done', '分析完成');
+      showResult(event);
+      break;
+    }
+    // ── Operation trace done ──
+    case 'trace_complete': {
+      appendAgentDone();
+      showTraceResult(event);
+      break;
+    }
+    case 'error': {
+      if (diagMode !== 'ssh') {
+        for (let i = 1; i <= 4; i++) {
+          if (document.getElementById('dot' + i).classList.contains('active'))
+            setStep(i, 'error', event.message);
+        }
+      }
+      showError(event.message);
+      break;
+    }
+  }
+}
+
+// ─── Agent UI helpers ─────────────────────────────────────────────────────────
+let agentThinkingEl = null;
+
+function appendAgentMsg(msg) {
+  const el = document.createElement('div');
+  el.className = 'agent-start-msg';
+  el.textContent = msg;
+  document.getElementById('agentSteps').appendChild(el);
+}
+
+function appendAgentThinking(stepNum) {
+  // Remove previous thinking spinner if still showing
+  if (agentThinkingEl) agentThinkingEl.remove();
+  const div = document.createElement('div');
+  div.className = 'agent-step';
+  div.id = 'agentStep_' + stepNum;
+  div.innerHTML = `<div class="agent-step-header">
+    <span class="agent-step-num">步骤 ${stepNum}</span>
+    <span class="agent-badge thinking"><span class="spinner"></span>AI 正在分析...</span>
+  </div>`;
+  document.getElementById('agentSteps').appendChild(div);
+  agentThinkingEl = div;
+  div.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+function updateAgentCommand(stepNum, command, reason) {
+  const div = document.getElementById('agentStep_' + stepNum);
+  if (!div) return;
+  agentThinkingEl = null;
+  div.innerHTML = `<div class="agent-step-header">
+    <span class="agent-step-num">步骤 ${stepNum}</span>
+    <span class="agent-badge command">执行命令</span>
+  </div>
+  ${reason ? `<div class="agent-reason">${escHtml(reason)}</div>` : ''}
+  <div class="agent-cmd-line">$ ${escHtml(command)}</div>`;
+}
+
+function appendAgentResult(stepNum, command, stdout, stderr, exitCode) {
+  const div = document.getElementById('agentStep_' + stepNum);
+  if (!div) return;
+  const output = (stdout || '') + (stderr ? '\nSTDERR: ' + stderr : '') || '(无输出)';
+  const truncated = output.length > 500;
+  const preview = truncated ? output.slice(0, 500) + '...' : output;
+  const exitColor = exitCode === 0 ? 'var(--green)' : 'var(--red)';
+  const outId = 'agentOut_' + stepNum;
+  const badge = div.querySelector('.agent-badge');
+  if (badge) { badge.className = 'agent-badge result'; badge.innerHTML = `exit <span style="color:${exitColor}">${exitCode}</span>`; }
+  const outDiv = document.createElement('div');
+  outDiv.innerHTML = `<div class="agent-output" id="${outId}">${escHtml(preview)}</div>
+    ${truncated ? `<div class="agent-output-toggle" onclick="toggleAgentOut('${outId}')">展开完整输出</div>` : ''}`;
+  div.appendChild(outDiv);
+  div.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+function appendAgentDone() {
+  const div = document.createElement('div');
+  div.className = 'agent-step';
+  div.innerHTML = `<div class="agent-step-header">
+    <span class="agent-badge" style="background:rgba(63,185,80,0.12);color:var(--green);">✓ 追踪完成，已生成结论</span>
+  </div>`;
+  document.getElementById('agentSteps').appendChild(div);
+}
+
+function toggleAgentOut(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle('expanded');
+  el.nextElementSibling && (el.nextElementSibling.textContent = el.classList.contains('expanded') ? '收起' : '展开完整输出');
+}
+
+function updateStepCount(n) {
+  document.getElementById('agentStepCount').textContent = `已追踪 ${n} 步`;
+}
+
+// ─── UI builders ──────────────────────────────────────────────────────────────
+function showCommands(commands) {
+  const section = document.getElementById('commandsSection');
+  const list = document.getElementById('cmdList');
+  const count = document.getElementById('cmdCount');
+  count.textContent = `${commands.length} 条`;
+  list.innerHTML = commands.map(cmd =>
+    `<div class="cmd-item">${escHtml(cmd)}</div>`
+  ).join('');
+  section.classList.remove('hidden');
+}
+
+function showLogs(results) {
+  const section = document.getElementById('logsSection');
+  const content = document.getElementById('logsContent');
+  content.innerHTML = results.map((r, i) => {
+    const hasOutput = r.stdout || r.stderr;
+    const exitColor = r.exitCode === 0 ? 'var(--green)' : 'var(--red)';
+    return `
+      <div style="margin-bottom:14px;">
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+          <span style="color:var(--green); font-size:12px;">$ ${escHtml(r.command)}</span>
+          <span style="color:${exitColor}; font-size:11px;">[exit: ${r.exitCode}]</span>
+          ${r.stdout && r.stdout.length > 800 ? `<button class="btn-sm" onclick="toggleLog('log${i}')">展开</button>` : ''}
+        </div>
+        ${hasOutput ? `<div class="log-block" id="log${i}">${escHtml((r.stdout || '') + (r.stderr ? '\nSTDERR: ' + r.stderr : ''))}</div>` : '<div style="color:var(--text-dim); font-size:12px;">(无输出)</div>'}
+      </div>`;
+  }).join('');
+  section.classList.remove('hidden');
+}
+
+function toggleLog(id) {
+  const el = document.getElementById(id);
+  el.classList.toggle('expanded');
+}
+
+function showResult(data) {
+  document.getElementById('resultSection').classList.remove('hidden');
+
+  // Root cause
+  document.getElementById('rootCauseText').textContent = data.root_cause || '未能确定根因';
+  const badge = document.getElementById('confidenceBadge');
+  badge.className = 'confidence ' + (data.confidence || 'low');
+  badge.textContent = { high: '高置信度', medium: '中置信度', low: '低置信度' }[data.confidence] || data.confidence;
+
+  // Affected components
+  const comps = document.getElementById('affectedComponents');
+  comps.innerHTML = (data.affected_components || []).map(c =>
+    `<span class="component-tag">${escHtml(c)}</span>`
+  ).join('');
+
+  // Additional info
+  const addInfo = document.getElementById('additionalInfo');
+  if (data.additional_info) {
+    addInfo.textContent = data.additional_info;
+    addInfo.style.display = '';
+  } else {
+    addInfo.style.display = 'none';
+  }
+
+  // Solutions
+  const list = document.getElementById('solutionsList');
+  list.innerHTML = (data.solutions || []).map((sol, i) => {
+    const riskClass = { safe: 'risk-safe', moderate: 'risk-moderate', destructive: 'risk-destructive' }[sol.risk_level] || 'risk-safe';
+    const riskLabel = { safe: '安全', moderate: '中等风险', destructive: '高风险' }[sol.risk_level] || sol.risk_level;
+    const dtLabel = { none: '无停机', seconds: '秒级停机', minutes: '分钟级停机' }[sol.estimated_downtime] || sol.estimated_downtime;
+    return `
+      <div class="solution-card" id="sol${i}">
+        <div class="solution-header">
+          <div class="solution-title">${escHtml(sol.title)}</div>
+          <span class="risk-badge ${riskClass}">${riskLabel}</span>
+        </div>
+        <div class="solution-body">
+          <div class="solution-desc">${escHtml(sol.description)}</div>
+          <div class="solution-cmds">
+            ${(sol.commands || []).map(cmd => `<div class="cmd-item">${escHtml(cmd)}</div>`).join('')}
+          </div>
+          <div class="solution-footer">
+            <span class="downtime-info">预计停机：${dtLabel}</span>
+            <button class="btn btn-secondary" style="width:auto; padding:5px 14px;"
+              onclick='openFixModal(${i}, ${JSON.stringify(sol.commands || [])}, ${JSON.stringify(sol.title)})'>
+              应用此方案
+            </button>
+          </div>
+          <div id="fixResult${i}" class="fix-result hidden"></div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+// ─── Trace result display ─────────────────────────────────────────────────────
+function showTraceResult(data) {
+  const sec = document.getElementById('traceSection');
+  sec.classList.remove('hidden');
+
+  const statusMap = {
+    success: { icon: '✅', label: '操作成功', cls: 'success' },
+    failed:  { icon: '❌', label: '操作失败', cls: 'failed' },
+    partial: { icon: '⚠️', label: '部分完成', cls: 'partial' },
+    unknown: { icon: '❓', label: '结果未知', cls: 'unknown' },
+  };
+  const s = statusMap[data.status] || statusMap.unknown;
+
+  const timelineHtml = (data.timeline || []).length > 0 ? `
+    <div class="trace-timeline">
+      <div style="font-size:12px; color:var(--text-dim); margin-bottom:6px;">操作时间线</div>
+      ${(data.timeline || []).map(t =>
+        `<div class="tl-row"><span class="tl-time">${escHtml(t.time || '')}</span><span class="tl-event">${escHtml(t.event || '')}</span></div>`
+      ).join('')}
+    </div>` : '';
+
+  const keyLogsHtml = (data.key_logs || []).length > 0 ? `
+    <div class="trace-keylogs">
+      <div class="trace-keylogs-title">关键日志</div>
+      ${(data.key_logs || []).map(l => `<div class="trace-logline">${escHtml(l)}</div>`).join('')}
+    </div>` : '';
+
+  const suggestHtml = data.suggestions ? `
+    <div class="trace-suggest">💡 ${escHtml(data.suggestions)}</div>` : '';
+
+  sec.innerHTML = `
+    <div class="trace-status-card ${s.cls}">
+      <div class="trace-status-icon">${s.icon}</div>
+      <div class="trace-status-label">${s.label}</div>
+      <div class="trace-summary">${escHtml(data.summary || '')}</div>
+      ${data.details ? `<div class="trace-details">${escHtml(data.details)}</div>` : ''}
+    </div>
+    ${timelineHtml}
+    ${keyLogsHtml}
+    ${suggestHtml}`;
+}
+
+function showError(msg) {
+  const section = document.getElementById('errorSection');
+  document.getElementById('errorMsg').textContent = msg;
+  section.classList.remove('hidden');
+}
+
+// ─── Fix modal ────────────────────────────────────────────────────────────────
+function openFixModal(cardId, commands, title) {
+  pendingFixCommands = commands;
+  pendingFixCardId = cardId;
+  document.getElementById('fixModalDesc').textContent = `方案"${title}"将执行以下命令：`;
+  document.getElementById('fixModalCmds').innerHTML = commands.map(cmd =>
+    `<div class="cmd-item">${escHtml(cmd)}</div>`
+  ).join('');
+  const hasDestructive = commands.some(c => /\bstop\b|\brestart\b|\bkill\b|\bdrop\b/i.test(c));
+  const warnEl = document.getElementById('fixWarning');
+  warnEl.textContent = hasDestructive ? '警告：此操作可能导致服务中断，请确认已做好准备。' : '';
+  document.getElementById('fixModal').classList.add('open');
+}
+
+function closeFixModal() {
+  document.getElementById('fixModal').classList.remove('open');
+  pendingFixCommands = null;
+  pendingFixCardId = null;
+}
+
+async function confirmFix() {
+  const btn = document.getElementById('confirmFixBtn');
+  btn.disabled = true;
+  btn.textContent = '执行中...';
+
+  try {
+    const res = await fetch('/api/execute-fix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sshConfig: currentSshConfig, commands: pendingFixCommands }),
+    });
+    const data = await res.json();
+    closeFixModal();
+
+    const resultEl = document.getElementById('fixResult' + pendingFixCardId);
+    if (!resultEl) return;
+
+    if (data.success) {
+      resultEl.className = 'fix-result success';
+      resultEl.innerHTML = '<div style="color:var(--green); margin-bottom:6px;">执行成功</div>' +
+        data.results.map(r =>
+          `<div style="margin-bottom:8px;"><div style="color:var(--text-dim); font-size:11px; margin-bottom:3px;">$ ${escHtml(r.command)}</div>` +
+          `<div style="font-size:11px; white-space:pre-wrap;">${escHtml(r.stdout || r.stderr || '(无输出)')}</div></div>`
+        ).join('');
+    } else {
+      resultEl.className = 'fix-result error';
+      resultEl.textContent = '执行失败：' + (data.error || '未知错误');
+    }
+    resultEl.classList.remove('hidden');
+  } catch (e) {
+    closeFixModal();
+    alert('请求失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '确认执行';
+  }
+}
+
+// ─── Util ─────────────────────────────────────────────────────────────────────
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+loadConfig();
+
+// Close modal on overlay click
+document.getElementById('fixModal').addEventListener('click', function(e) {
+  if (e.target === this) closeFixModal();
+});
+</script>
+</body>
+</html>

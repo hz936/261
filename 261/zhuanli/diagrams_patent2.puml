@@ -1,0 +1,279 @@
+' ============================================================
+' 图1：系统四层架构图
+' ============================================================
+@startuml p2_fig1_architecture
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #2E86C1
+skinparam ArrowThickness 2
+skinparam rectangleBorderColor #2E86C1
+skinparam rectangleBorderThickness 2
+skinparam packageBorderColor #AAAAAA
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图1  系统四层架构</b></size>
+
+package "💻 第一层：终端感知层" #EBF5FB {
+    rectangle "原始特征采集\n位置 / 行为 / 资源" as COLLECT
+    rectangle "k-匿名化脱敏\n（数据不离开终端）" as ANON
+}
+
+package "🏢 第二层：边缘推理层（企业边缘节点）" #EAFAF1 {
+    rectangle "GBT 模式推理引擎\n（TFLite 量化部署）" as GBT
+    rectangle "影子部署协调器\n（新旧模型并行观察）" as SHADOW
+}
+
+package "☁️ 第三层：中央学习层（数据中心）" #FEF9E7 {
+    rectangle "联邦聚合服务器\nFedAvg + 差分隐私" as FED
+    rectangle "A/B 实验框架\nWelch's t 检验" as AB
+    rectangle "模型版本管理\nMQTT 下发" as MODEL
+}
+
+package "🖥️ 第四层：VDI 资源层" #F5EEF8 {
+    rectangle "资源分配执行器\n{vCPU, 内存, GPU, 分辨率, 编码}" as VDI
+}
+
+COLLECT --> ANON : 原始特征
+ANON --> GBT : 脱敏特征向量
+GBT --> VDI : 模式决策+资源指令
+GBT --> SHADOW : 决策日志
+SHADOW --> AB : 满意度指标
+AB --> FED : 验证通过信号
+FED --> MODEL : 更新全局模型
+MODEL --> GBT : MQTT 推送新模型
+
+note right of ANON
+  隐私边界：
+  原始数据永不
+  离开终端
+end note
+
+note right of FED
+  仅传输：
+  梯度更新包
+  （非原始数据）
+end note
+@enduml
+
+
+' ============================================================
+' 图2：多维特征采集与双窗口融合流程图
+' ============================================================
+@startuml p2_fig2_feature_fusion
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1E8449
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EAFAF1
+skinparam ActivityBorderColor #1E8449
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图2  多维特征采集与双窗口行为融合</b></size>
+
+start
+
+partition "F1：原始特征采集" {
+    :采集三类原始数据：
+    ① 位置特征：IP→城市、网络类型、RTT抖动
+    ② 行为特征：应用类别、外设连接、交互强度
+    ③ 资源特征：vCPU/内存利用率、带宽、屏幕能力;
+}
+
+partition "F2：k-匿名化脱敏（终端本地执行）" {
+    :敏感字段处理：
+    · 应用名 → 语义类别哈希（SHA-256前8位）
+    · 地理坐标 → 精度降至城市级
+    · 外设型号 → 能力向量（GPU/打印机/平板/屏幕数）
+    · 时间戳 → 精确到小时;
+}
+
+partition "F3：双窗口时间衰减计算" {
+    :短期窗口（3天）\n指数衰减 λ=0.5/天，权重 α=0.7\n→ BV_short（反映当前任务偏好）;
+    :长期窗口（30天）\n指数衰减 μ=0.1/天，权重 β=0.3\n→ BV_long（反映稳定工作习惯）;
+    :融合行为向量\nBV = 0.7 x BV_short + 0.3 x BV_long;
+}
+
+partition "F4：统一特征向量" {
+    :拼接为32维特征向量\nX(u,t) = [位置特征 | BV | 资源特征]\n标准化处理（Z-score）;
+}
+
+:✅ 输出 X(u,t)\n送入边缘 GBT 推理引擎;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：边缘GBT推理决策流程图
+' ============================================================
+@startuml p2_fig3_gbt_inference
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #6C3483
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #6C3483
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图3  边缘 GBT 推理决策流程</b></size>
+
+start
+
+:接收脱敏特征向量 X(u,t);
+
+:GBT 模型推理\n（TFLite INT8量化，延迟 < 50ms）\n输出6种模式的概率向量 P(M);
+
+note right
+  6种VDI模式：
+  ① 办公标准模式
+  ② 远程开发模式
+  ③ 图形设计模式
+  ④ 移动演示模式
+  ⑤ 安全协作模式
+  ⑥ 低带宽精简模式
+end note
+
+:取最高概率模式 M* = argmax P(M)\n置信度 conf = max P(M);
+
+if (置信度 conf ≥ 0.70 ？) then (是 ✅)
+else (否，置信度不足)
+    :保持当前模式不变
+    记录低置信度事件
+    等待下一个采样周期（30秒后重试）;
+    stop
+endif
+
+:查询模式→资源映射表\n生成资源分配指令：
+{vCPU数, 内存GB, GPU份额,
+ 显示分辨率, 编码格式, 带宽上限};
+
+if (与当前配置相同？) then (相同，无需切换)
+    stop
+else (不同，执行切换)
+endif
+
+:通过 REST API 下发至 VDI 管理平面\n执行资源热调整（不中断用户会话）;
+
+:记录本次决策日志\n{X(u,t), M*, conf, 执行结果}\n供影子部署模块使用;
+
+:✅ 决策完成;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：联邦学习模型更新流程图
+' ============================================================
+@startuml p2_fig4_federated_learning
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #884EA0
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #884EA0
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图4  联邦学习模型更新流程</b></size>
+
+start
+
+:触发条件满足\n（累积500条新标签数据 或 周期触发）;
+
+partition "🏢 边缘节点本地训练（各节点独立执行）" {
+    :使用本地（X, y）样本\n执行若干轮梯度下降\n计算本地梯度更新包 ΔG_i;
+    :注入高斯差分隐私噪声\nΔG_i' = ΔG_i + N(0, σ_dp²)\n保护本地数据分布不被推断;
+    :上传 ΔG_i' 至中央服务器\n（仅梯度，不含原始数据）;
+}
+
+partition "☁️ 中央服务器联邦聚合" {
+    :收集所有边缘节点的 ΔG_i';
+    :FedAvg 加权聚合\nG_global = Σ (样本数权重) × ΔG_i';
+    :更新全局模型\nW_new = W_old - 学习率 × G_global;
+}
+
+partition "🧪 影子部署验证（图5详细展示）" {
+    :将 W_new 以影子模式\n部署到 5% 随机用户会话;
+    :并行收集 W_old 和 W_new\n的决策差异与用户满意度指标\n（观察期：48小时）;
+    :执行 Welch's t 检验;
+
+    if (p < 0.05 且\n效果提升 > 5%？) then (通过 ✅)
+        :全量发布 W_new;
+    elseif (体验指标下降\n超过阈值？) then (回滚 ⚠️)
+        :自动回滚至 W_old\n告警运维团队;
+        stop
+    else (延长观察)
+        :延长观察期 24 小时\n重新评估;
+    endif
+}
+
+:通过 MQTT 协议\n将 W_new 推送至所有边缘节点\nINT8 量化压缩 → 热更新 GBT 引擎;
+
+:✅ 模型更新完成;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图5：影子部署 A/B 验证框架示意图
+' ============================================================
+@startuml p2_fig5_ab_shadow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1A5276
+skinparam ArrowThickness 2
+skinparam componentStyle rectangle
+skinparam rectangleBorderColor #2E86C1
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图5  影子部署 A/B 验证框架</b></size>
+
+rectangle "用户请求流量\n（全量用户会话）" as TRAFFIC #EBF5FB
+
+rectangle "流量分发器\n（按会话随机分组）" as SPLIT #F5EEF8
+
+rectangle "**95% 正常流量**\n使用 W_old（当前模型）\n决策并执行" as OLD_GROUP #EAFAF1
+
+rectangle "**5% 影子流量**\n同时运行 W_old 和 W_new\n仅执行 W_old 的决策\nW_new 仅记录预测结果" as SHADOW_GROUP #FEF9E7
+
+rectangle "指标采集器\n· 帧率 FPS\n· 应用响应时间\n· 会话断连率\n· 用户满意度评分" as METRICS #F5EEF8
+
+rectangle "统计分析引擎\nWelch's t 检验\n比较 W_old vs W_new 预测对应的用户体验" as STAT #EBF5FB
+
+rectangle "发布决策\n✅ p<0.05 且提升>5% → 全量发布\n⚠️ 体验下降 → 自动回滚\n⏳ 不显著 → 延长观察" as DECISION #EAFAF1
+
+TRAFFIC --> SPLIT
+SPLIT --> OLD_GROUP : 95%
+SPLIT --> SHADOW_GROUP : 5%
+OLD_GROUP --> METRICS : 实际执行指标
+SHADOW_GROUP --> METRICS : W_old 执行指标\n+ W_new 预测对比
+METRICS --> STAT : 汇总48小时数据
+STAT --> DECISION : 统计检验结果
+
+note bottom of SHADOW_GROUP
+  关键设计：
+  W_new 在影子阶段
+  **不对用户产生实际影响**
+  只是"偷偷预测"并记录
+  完全零风险验证
+end note
+
+note right of DECISION
+  判定标准：
+  ─────────────
+  p 值 < 0.05（统计显著）
+  效果提升 > 5%（实际意义）
+  两者同时满足才全量发布
+end note
+@enduml

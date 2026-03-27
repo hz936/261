@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="PublishConfigData" serverName="3.30" remoteFilesAllowedToDisappearOnAutoupload="false">
+    <serverData>
+      <paths name="3.30">
+        <serverdata>
+          <mappings>
+            <mapping deploy="/root/261" local="$PROJECT_DIR$/terminial_261" web="/" />
+            <mapping deploy="/root/ceph_vms" local="$PROJECT_DIR$/ceph_vms" web="/" />
+          </mappings>
+        </serverdata>
+      </paths>
+    </serverData>
+  </component>
+</project>

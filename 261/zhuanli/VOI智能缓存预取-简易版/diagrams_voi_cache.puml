@@ -1,0 +1,265 @@
+' ============================================================
+' 图1：系统三层架构图
+' ============================================================
+@startuml voi_fig1
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #2E86C1
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam packageBorderColor #AAAAAA
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图1  VOI智能缓存预取系统三层架构</b></size>
+
+package "💾 第1层：集中存储服务器" #EBF5FB {
+    rectangle "VOI系统镜像存储\n（完整的OS镜像文件，按块编址）" as STORE
+    rectangle "热点块内存缓存池\n识别高频访问块，常驻内存减少磁盘I/O" as HOTCACHE
+    rectangle "访问统计与预取调度引擎\n汇聚所有客户端请求，分析规律，下发预取指令" as ENGINE
+}
+
+package "🖧 第2层：预取协调层（可选边缘服务器）" #EAFAF1 {
+    rectangle "多客户端请求合并器\n相同块的多个请求合并为一次读取" as MERGE
+    rectangle "组播分发模块\n一次读取→同步推送给多个等待的客户端" as MCAST
+}
+
+package "💻 第3层：客户端终端" #FEF9E7 {
+    rectangle "本地磁盘块缓存\n已访问过的OS镜像块缓存在本地磁盘" as LCACHE
+    rectangle "预取块接收缓冲区\n提前接收服务器推送的预测热点块" as PREBUF
+    rectangle "缓存命中判断\n读块时先查本地，命中则直接使用，不请求服务器" as HIT
+}
+
+STORE --> HOTCACHE : 热点识别
+HOTCACHE --> MERGE : 响应请求
+ENGINE --> MERGE : 预取指令
+MERGE --> MCAST : 合并后统一读取
+MCAST --> PREBUF : 组播推送
+PREBUF --> LCACHE : 落盘持久化
+LCACHE --> HIT : 查询
+HIT --> STORE : 缓存未命中时回源
+
+note right of ENGINE
+  预取调度依据：
+  · 历史访问时间规律
+  · 当前时刻距上课/开机高峰
+  · 各客户端缓存命中率
+end note
+
+note bottom of LCACHE
+  缓存命中率目标：>85%
+  显著减少存储服务器I/O压力
+end note
+@enduml
+
+
+' ============================================================
+' 图2：热点块识别与分级流程图
+' ============================================================
+@startuml voi_fig2
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1E8449
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EAFAF1
+skinparam ActivityBorderColor #1E8449
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图2  热点块识别与分级管理流程</b></size>
+
+start
+
+:持续收集所有客户端的块访问日志
+记录：块ID、访问时间、访问客户端数量、访问频次;
+
+:统计时间窗口内各块的综合热度分值
+热度 = α × 访问频次 + β × 访问该块的客户端数量
+（α=0.6, β=0.4，兼顾频次与广度）;
+
+fork
+    :热块（热度 > 阈值H）
+    · 驻留内存缓存池
+    · 客户端启动时自动预推送
+    · 定期刷新保持最新;
+fork again
+    :温块（阈值L < 热度 ≤ 阈值H）
+    · 保留在本地磁盘缓存
+    · 按需读取时秒级响应
+    · 触发后台异步预取;
+fork again
+    :冷块（热度 ≤ 阈值L）
+    · 不占用缓存空间
+    · 请求时从存储服务器实时读取
+    · 读取后统计是否升温;
+end fork
+
+:每隔固定周期（默认15分钟）重新计算热度
+依据最新访问数据动态升降级;
+
+:输出当前热块列表 → 交给预取调度引擎;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：时间模式感知的预取调度流程图
+' ============================================================
+@startuml voi_fig3
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #6C3483
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #6C3483
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图3  时间模式感知的预取调度流程</b></size>
+
+start
+
+:加载历史访问时间规律库
+（记录每天各时段的平均并发量和典型访问块集合）;
+
+:获取当前时刻;
+
+if (距下一个高峰期 ≤ 提前量T（默认10分钟）？) then (是 ✅)
+    :预测本次高峰将访问的块集合
+    依据：上周同时段的块访问列表 + 当前热块列表;
+
+    :计算各客户端缓存中已有哪些块
+    （客户端上报本地缓存清单，差量计算）;
+
+    :生成差量预取任务列表
+    只推送客户端还没有的块，避免重复传输;
+
+    :按网络空闲度排序
+    利用当前低负载时段传输，不影响正在使用的用户;
+
+    :开始静默预取推送
+    客户端后台接收，用户无感知;
+
+    :推送完成后记录本次预取结果
+    命中率→反馈给调度引擎用于下次优化;
+else (否，非预取窗口期)
+    :维持正常的按需读取模式
+    缓存命中则本地返回，未命中则回源读取;
+endif
+
+:定期更新时间规律库
+将今日实际访问数据合并到历史库;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：多客户端协同预取（防I/O风暴）流程图
+' ============================================================
+@startuml voi_fig4
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1A5276
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图4  多客户端协同预取：防止I/O风暴</b></size>
+
+rectangle "N台客户端同时开机\n（典型场景：早课开始，30台机器同时启动）" as BOOT #EBF5FB
+
+rectangle "请求合并器\n检测到多个客户端在极短时间内\n请求相同的OS镜像块" as MERGE #F5EEF8
+
+rectangle "同一个块只从存储读取一次\n（无论有多少客户端在等待）" as ONCE #EAFAF1
+
+rectangle "等待队列\n其他等待同一块的客户端请求进入等待队列\n不重复发起存储读取" as QUEUE #FEF9E7
+
+rectangle "组播分发\n读取完成后，同时推送给所有等待该块的客户端\n一次I/O → 满足N个请求" as MCAST #EBF5FB
+
+rectangle "各客户端写入本地缓存\n后续重启时直接本地命中\n不再请求服务器" as WRITE #EAFAF1
+
+BOOT --> MERGE : 同时发出块请求
+MERGE --> ONCE : 第一个到达的请求触发存储读取
+MERGE --> QUEUE : 后续相同块的请求排队等待
+ONCE --> MCAST : 读取完成
+QUEUE --> MCAST : 出队，接收推送
+MCAST --> WRITE : 各自写本地缓存
+
+note right of MERGE
+  优化效果示例：
+  30台同时开机，无此机制：
+    30次独立存储读取
+  有此机制：
+    1次存储读取 + 1次组播
+  存储I/O减少约97%
+end note
+
+note bottom of WRITE
+  后续开机命中本地缓存
+  存储I/O接近于零
+end note
+@enduml
+
+
+' ============================================================
+' 图5：缓存命中与失效处理流程图
+' ============================================================
+@startuml voi_fig5
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #884EA0
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #884EA0
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图5  缓存命中判断与失效处理流程</b></size>
+
+start
+
+:客户端请求读取某个OS镜像块（块ID=X）;
+
+if (本地磁盘缓存中有块X？) then (有 ✅)
+    if (块X是否为最新版本？\n（与服务器版本号一致？）) then (一致 ✅)
+        :直接从本地缓存读取
+        响应时间 < 5ms
+        不产生任何网络和存储I/O;
+        stop
+    else (版本不一致，缓存已失效)
+        :标记本地块X为失效
+        记录日志用于统计失效率;
+    endif
+else (没有)
+endif
+
+:向服务器请求块X;
+
+if (服务器内存缓存池中有块X？) then (有（热块）✅)
+    :从内存缓存返回
+    响应时间 < 20ms
+    不产生磁盘I/O;
+else (没有（冷块）)
+    :从存储磁盘读取块X
+    响应时间 50~200ms
+    产生一次存储I/O;
+    :读取后自动统计热度
+    判断是否需要提升为热块;
+endif
+
+:将块X写入客户端本地缓存
+下次访问可直接命中;
+
+:同步更新块版本号标记
+用于后续失效检测;
+
+stop
+@enduml

@@ -1,0 +1,379 @@
+' ============================================================
+' 图1：系统总体架构图
+' ============================================================
+@startuml p3_fig1_architecture
+skinparam backgroundColor #FFFFFF
+skinparam componentStyle rectangle
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam rectangleBorderColor #555555
+
+title 图1 服务器驱动的终端网络状态自适应配置与故障自愈系统架构
+
+package "管控决策层（管理服务器）" #EEF4FF {
+    [网络状态感知引擎\n多维指标采集\n异常预测模型] as NSE
+    [配置策略计算模块\n参数优化算法\n冲突检测引擎] as CPM
+    [多终端协同调度器\n批量推送策略\n事务协调器] as MTS
+    [版本化配置仓库\n配置快照管理\n回滚决策模块] as VCR
+}
+
+package "网络状态采集层" #F0FFF0 {
+    [ARP/MAC层探针\nL2冲突检测\n广播风暴监测] as ARP
+    [IP/子网层探针\nIP冲突检测\n地址池利用率] as IP
+    [DNS/路由层探针\nDNS解析率监测\n路由可达性检测] as DNS
+    [链路质量探针\n带宽/时延/丢包率\n网络拓扑感知] as LQP
+}
+
+package "终端执行层（受管终端）" #FFFBEE {
+    [配置执行代理\n接收推送指令\n本地参数应用] as CEA
+    [自愈执行引擎\n故障隔离模块\n修复操作执行] as SHE
+    [状态上报模块\n实时指标上报\n修复结果反馈] as SRM
+    [配置快照代理\n本地快照保存\n回滚执行器] as CSA
+}
+
+cloud "外部系统" #FFF0F0 {
+    [DHCP服务器\nIP地址分配] as DHCP
+    [DNS服务器\n域名解析服务] as DNSSVR
+    [网关/路由器\n网络出口设备] as GW
+}
+
+NSE --> CPM : 异常预警/预测结果
+CPM --> MTS : 配置调整策略
+MTS --> CEA : 批量推送配置指令
+MTS --> VCR : 记录配置版本
+VCR --> CSA : 回滚指令
+ARP --> NSE : L2层状态数据
+IP --> NSE : IP层状态数据
+DNS --> NSE : DNS层状态数据
+LQP --> NSE : 链路质量数据
+CEA --> SHE : 触发修复流程
+SHE --> SRM : 修复结果上报
+SRM --> NSE : 状态反馈闭环
+CSA --> CEA : 回滚执行
+CEA --> DHCP : 请求IP分配
+CEA --> DNSSVR : DNS更新
+CEA --> GW : 路由配置
+
+note right of NSE
+  监测维度：
+  · 带宽利用率/时延/丢包率
+  · ARP冲突次数/广播风暴
+  · IP地址冲突/地址池耗尽
+  · DNS解析失败率/劫持检测
+  · 网关可达性/路由异常
+end note
+
+note right of VCR
+  版本管理：
+  · 每次推送前生成快照
+  · 验证窗口T_verify=30s
+  · 降级自动触发回滚
+  · 保留最近N个有效版本
+end note
+
+@enduml
+
+
+' ============================================================
+' 图2：网络状态感知与预测性配置调整流程图
+' ============================================================
+@startuml p3_fig2_monitor_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #555555
+skinparam ActivityBackgroundColor #EEF4FF
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图2 网络状态实时感知与预测性配置自动调整流程
+
+start
+
+:系统初始化\n建立终端网络基线档案\nBaseline={IP, Mask, GW, DNS, VLAN, MTU};
+
+repeat
+  :每T_sample=10秒采集多维状态向量\nS(t)={bandwidth_util, latency_ms, packet_loss_rate,\narp_conflict_count, ip_collision_flag,\ndns_fail_rate, gw_reachable, route_anomaly};
+
+  :输入预测模型\n计算未来Δ=60s内故障概率\nP_fault(t+Δ);
+
+  :计算网络健康综合评分\nScore=W1·(1-BW_util)+W2·(1-latency/Th)+\nW3·(1-loss_rate)+W4·dns_ok_rate;
+
+  if (触发调整条件？\n①P_fault > 0.70\n②Score < 阈值T_score\n③任意单项指标超红线) then (是)
+    break
+  else (否)
+    :更新基线偏差记录\n继续正常监控;
+  endif
+repeat while (持续监控)
+
+:识别异常类型\n{IP冲突, DNS故障, 带宽拥塞,\n网关不可达, 路由异常, 广播风暴};
+
+:查询配置策略库\n匹配最优调整方案\nPolicy=f(anomaly_type, terminal_count, topology);
+
+:生成配置差量包\nDelta={new_ip?, new_mask?, new_gw?,\nnew_dns_primary?, new_dns_secondary?,\nnew_vlan?, new_mtu?, static_route[]};
+
+:在版本化配置仓库创建快照\nSnapshot_v(n)=当前配置+时间戳+校验哈希;
+
+:通过多终端协同调度器\n批量推送配置差量至受影响终端;
+
+:等待终端应用并上报结果\n超时T_wait=15s;
+
+if (所有终端配置成功？) then (是)
+  :更新基线档案\n记录配置变更日志\n生成调整报告;
+else (部分失败)
+  :标记失败终端列表\n对失败终端重试一次\n超过重试上限则告警;
+endif
+
+:进入验证窗口\nT_verify=30s\n持续采集调整后状态数据;
+
+if (Score改善且无新故障？) then (是)
+  :确认本次调整有效\nSnapshot_v(n)标记为known-good;
+else (否/指标恶化)
+  :触发自动回滚\n恢复至Snapshot_v(n-1)\n告警管理员;
+endif
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：多层协同故障诊断与自愈修复流程图
+' ============================================================
+@startuml p3_fig3_repair_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #555555
+skinparam ActivityBackgroundColor #F0FFF0
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图3 多层协同故障诊断与事务性自愈修复流程
+
+start
+
+:接收故障上报\n或感知引擎触发诊断请求;
+
+partition "L2层诊断（ARP/MAC）" {
+  :发送ARP探测包\n检测MAC地址冲突\n统计广播风暴帧率;
+  if (存在ARP冲突或广播风暴？) then (是)
+    :记录冲突终端集合\nConflict_L2={mac1,mac2,...};
+  else (否)
+    :L2层正常\n跳过;
+  endif
+}
+
+partition "L3层诊断（IP/子网）" {
+  :扫描地址池使用情况\n检测IP地址冲突\n验证子网掩码一致性;
+  if (存在IP冲突或地址池耗尽？) then (是)
+    :记录冲突IP集合\n计算可用地址空间\nConflict_L3={ip_list, pool_status};
+  else (否)
+    :L3层正常\n跳过;
+  endif
+}
+
+partition "L4/应用层诊断（DNS/路由/网关）" {
+  :并行检测：\n①DNS解析响应时间与失败率\n②网关Ping可达性（5次）\n③关键路由跳数与可达性;
+  if (DNS失败率>20% 或 网关不可达 或 路由异常？) then (是)
+    :记录应用层故障集合\nFault_App={dns_state, gw_state, route_state};
+  else (否)
+    :应用层正常\n跳过;
+  endif
+}
+
+:汇总诊断结果\n构建故障关联图\n分析根因（Root Cause Analysis）;
+
+:制定事务性修复方案\n确保各层修复操作原子提交\n（要么全部成功，要么全部回滚）;
+
+if (需要IP重新分配？) then (是)
+  :向DHCP服务器请求新IP段\n为冲突终端分配无冲突地址\n更新路由表条目;
+endif
+
+if (需要修复DNS配置？) then (是)
+  :切换至备用DNS服务器地址\n或修正被篡改的DNS配置\n清除终端本地DNS缓存;
+endif
+
+if (需要修复路由/网关？) then (是)
+  :重建默认网关配置\n修复静态路由条目\n清除过期ARP缓存;
+endif
+
+:原子提交所有修复操作\n（事务ID: TXN_ID）;
+
+if (事务提交成功？) then (是)
+  :向各受影响终端推送修复配置\n等待终端确认应用;
+  :验证修复效果\n重新执行三层诊断;
+  if (全部指标恢复正常？) then (是)
+    :✅ 修复完成\n生成修复报告\n{故障类型, 受影响终端数,\n修复耗时, 配置变更摘要};
+  else (否)
+    :升级告警\n通知管理员人工介入;
+  endif
+else (否/冲突)
+  :事务回滚\n所有操作撤销\n保持修复前状态\n告警管理员;
+endif
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：多终端协同重配置示意图（系统结构图）
+' ============================================================
+@startuml p3_fig4_multi_terminal
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam componentStyle rectangle
+skinparam ArrowColor #333333
+
+title 图4 多终端协同网络重配置与IP地址空间管理示意图
+
+node "管理服务器" #EEF4FF {
+    [配置策略计算模块] as CPM
+    [多终端协同调度器\n（批量推送 + 事务协调）] as MTS
+    [IP地址池管理器\n可用段: 192.168.1.50~200\n已分配: 151个\n冲突: 3个] as IPAM
+    [版本化配置仓库\nv1(已弃用)\nv2(known-good ✅)\nv3(当前推送中)] as VCR
+}
+
+frame "教室A网段 192.168.1.0/24" #FFFBEE {
+    package "正常终端组 (148台)" #F0FFF0 {
+        [终端-001\n192.168.1.51\n状态:正常✅] as T001
+        [终端-002\n192.168.1.52\n状态:正常✅] as T002
+        [终端-...\n...] as TNORM
+    }
+
+    package "冲突终端组 (3台)" #FFE0E0 {
+        [终端-037\n❌192.168.1.100\nIP冲突] as TC1
+        [终端-088\n❌192.168.1.100\nIP冲突] as TC2
+        [终端-112\n❌DNS异常\n解析失败率78%] as TC3
+    }
+
+    package "降级等待组 (1台)" #FFF9C4 {
+        [终端-150\n⚠ 网关不可达\n等待修复] as TW1
+    }
+}
+
+database "DHCP服务器\n地址池: /24" as DHCP
+database "DNS服务器\n主: 8.8.8.8\n备: 114.114.114.114" as DNSSVR
+[网关\n192.168.1.1] as GW
+
+CPM --> MTS : 差量配置包\n{new_ip, new_dns}
+MTS --> TC1 : 推送新IP: 192.168.1.170
+MTS --> TC2 : 推送新IP: 192.168.1.171
+MTS --> TC3 : 推送备用DNS: 114.114.114.114
+MTS --> TW1 : 推送网关修复配置
+IPAM --> CPM : 可用IP段
+VCR --> MTS : 版本v3配置快照
+MTS --> DHCP : 更新租约绑定
+MTS --> DNSSVR : 刷新解析记录
+TC1 --> MTS : ✅ 应用成功确认
+TC2 --> MTS : ✅ 应用成功确认
+TC3 --> MTS : ✅ 应用成功确认
+TW1 --> MTS : ✅ 应用成功确认
+T001 -[hidden]-> DHCP
+TNORM -[hidden]-> GW
+
+note bottom of MTS
+  调度策略：
+  · 优先处理高影响冲突（IP冲突）
+  · 并发推送，超时单独重试
+  · 全部成功后标记v3为known-good
+  · 任意失败超限则回滚至v2
+end note
+
+note right of IPAM
+  冲突解决策略：
+  1. 检测冲突IP: 192.168.1.100
+  2. 标记2台冲突终端
+  3. 从空闲段分配新IP
+  4. 推送+更新DHCP绑定
+end note
+
+@enduml
+
+
+' ============================================================
+' 图5：版本化配置管理与回滚时序图
+' ============================================================
+@startuml p3_fig5_rollback_sequence
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 10
+skinparam ArrowColor #333333
+skinparam sequenceLifeLineBorderColor #555555
+skinparam sequenceParticipantBackgroundColor #EEF4FF
+
+title 图5 版本化配置管理与智能回滚时序图
+
+participant "网络状态\n感知引擎" as NSE
+participant "配置策略\n计算模块" as CPM
+participant "版本化\n配置仓库" as VCR
+participant "多终端\n协同调度器" as MTS
+participant "终端\n执行代理" as CEA
+participant "自愈验证\n模块" as SHV
+
+NSE -> CPM : 异常事件\n{anomaly_type, affected_terminals[]}
+activate CPM
+
+CPM -> VCR : 查询当前版本\nGET /config/current
+VCR --> CPM : 返回v2(known-good)\n{ip, mask, gw, dns, vlan}
+
+CPM -> CPM : 计算配置差量\nDelta = new_config - v2
+
+CPM -> VCR : 创建新版本快照\nSAVE Snapshot_v3\n{delta, timestamp, trigger_event}
+VCR --> CPM : v3 created\nrollback_target=v2
+
+CPM -> MTS : 推送任务\n{v3_delta, terminal_list[], priority}
+deactivate CPM
+
+activate MTS
+MTS -> CEA : 批量推送配置差量v3\n(并发, TLS加密)
+activate CEA
+
+CEA -> CEA : 保存本地当前配置\n作为本地回滚点
+CEA -> CEA : 应用新配置参数\n{new_ip/dns/gw...}
+CEA -> CEA : 验证配置生效\n(ping gw, nslookup)
+CEA --> MTS : 应用成功确认\n{terminal_id, status=OK}
+deactivate CEA
+
+MTS --> NSE : 推送完成通知
+deactivate MTS
+
+NSE -> SHV : 启动验证窗口\nT_verify=30s
+activate SHV
+
+SHV -> SHV : 采集调整后网络指标\nS_after(t+5s)\nS_after(t+15s)\nS_after(t+30s)
+
+SHV -> SHV : 计算Score改善量\nΔScore = Score_after - Score_before
+
+alt 指标改善（正常路径）
+    SHV -> VCR : 标记v3为known-good ✅
+    VCR --> SHV : v3 confirmed
+    SHV -> NSE : 验证通过\n本次调整有效
+    note right of SHV : 保留v1~v3历史\n后续可查询回溯
+else 指标恶化（回滚路径）
+    SHV -> VCR : 触发回滚请求\nROLLBACK to v2
+    VCR -> MTS : 回滚指令\n{v2_config, terminal_list[]}
+    activate MTS
+    MTS -> CEA : 推送回滚配置v2
+    activate CEA
+    CEA -> CEA : 恢复v2配置参数
+    CEA --> MTS : 回滚成功确认
+    deactivate CEA
+    MTS --> SHV : 回滚完成
+    deactivate MTS
+    SHV -> VCR : 标记v3为invalid ❌\n记录回滚原因
+    SHV -> NSE : 回滚完成\n告警管理员人工排查
+end
+
+deactivate SHV
+
+legend right
+  |= 配置版本状态 |= 说明 |
+  | known-good ✅ | 验证通过的稳定版本 |
+  | pending | 推送中/验证中 |
+  | invalid ❌ | 导致降级已回滚 |
+  | archived | 历史版本保留 |
+endlegend
+
+@enduml

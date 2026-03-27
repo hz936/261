@@ -1,0 +1,264 @@
+' ============================================================
+' 图1：系统四层结构图（简易版）
+' ============================================================
+@startuml s2_fig1
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #2E86C1
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam packageBorderColor #AAAAAA
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图1  系统四层结构</b></size>
+
+package "💻 第1层：用户电脑" #EBF5FB {
+    rectangle "观察用户操作\n（用什么软件、网络好不好、连了什么外设）" as COLLECT
+    rectangle "敏感信息打码\n软件名→类别  位置→城市  型号→有无" as ANON
+    note right of ANON : 原始数据\n永远不出\n这台电脑
+}
+
+package "🏢 第2层：分支机房边缘服务器" #EAFAF1 {
+    rectangle "本地AI引擎\n50ms内判断用哪种桌面配置" as AI
+    rectangle "灰度试验观察器\n5%用户上悄悄对比新旧方案" as SHADOW
+}
+
+package "☁️ 第3层：总部数据中心" #FEF9E7 {
+    rectangle "汇总学习成果\n各地心得加权平均→更聪明的模型" as FED
+    rectangle "统计验证 + 版本管理\nt检验确认有效才推广" as VER
+}
+
+package "🖥️ 第4层：VDI桌面云服务器" #F5EEF8 {
+    rectangle "执行资源分配\nCPU / 内存 / 画质 / 编码 自动调整" as VDI
+}
+
+COLLECT --> ANON : 原始数据
+ANON --> AI : 已打码数据
+AI --> VDI : 配置指令
+AI --> SHADOW : 决策记录
+SHADOW --> FED : 体验指标
+FED --> VER : 新模型
+VER --> AI : 推送更新
+
+note bottom of FED
+  只传"学到了什么"
+  不传原始用户数据
+end note
+@enduml
+
+
+' ============================================================
+' 图2：用户习惯学习流程图（简易版）
+' ============================================================
+@startuml s2_fig2
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1E8449
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EAFAF1
+skinparam ActivityBorderColor #1E8449
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图2  用户习惯学习流程</b></size>
+
+start
+
+:第一步：收集三类信息
+① 在哪里工作：IP判断城市，内网/外网，网络延迟
+② 在干什么：什么类型软件，连了什么外设，操作强度
+③ 资源情况：服务器负载，屏幕分辨率，当前网速;
+
+:第二步：打码处理（在本机完成，不发出去）
+软件名"IntelliJ IDEA" → "开发工具类"
+地理位置精确坐标 → "北京市"
+外设具体型号 → "有打印机、无GPU、非平板";
+
+fork
+    :短期记忆（近3天行为）
+    越近越重要，权重占70%
+    反映"这几天在忙什么";
+fork again
+    :长期记忆（近30天行为）
+    稳定习惯，权重占30%
+    反映"平时都怎么工作";
+end fork
+
+:两者加权合并
+得到这个用户的个性化特征档案（32个数字）;
+
+:打包发给本地AI引擎做决策;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：AI智能决策流程图（简易版）
+' ============================================================
+@startuml s2_fig3
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #6C3483
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #6C3483
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图3  AI智能决策流程</b></size>
+
+start
+
+:收到用户的32个特征数字;
+
+:AI引擎同时评估6种桌面模式
+各给出一个"适合度"百分比：
+① 普通办公模式
+② 开发工程师模式
+③ 图形设计模式
+④ 移动演示模式
+⑤ 安全协作模式
+⑥ 低带宽精简模式
+——本地运算，50ms内完成;
+
+:选出适合度最高的模式;
+
+if (最高适合度 >= 70% ？) then (确定 ✅)
+else (不确定)
+    :保持当前配置不变
+    30秒后重新判断;
+    stop
+endif
+
+:查出这个模式对应的配置参数
+例如"开发模式"= 3个CPU + 6GB内存 + 1280x720;
+
+if (和当前配置一样？) then (一样，不用动)
+    stop
+else (不一样，执行调整)
+endif
+
+:发指令给VDI服务器
+自动调整配置（用户无感知）;
+
+:记录本次决策结果
+供灰度试验模块对比使用;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：AI持续进化（联邦学习）流程图（简易版）
+' ============================================================
+@startuml s2_fig4
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #884EA0
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #884EA0
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图4  AI持续进化流程</b></size>\n<size:12>（各地独立学习，只共享心得，不共享原始数据）</size>
+
+start
+
+:积累了足够多的用户反馈
+（满意度评分、卡顿率、断线率等）;
+
+partition "各地分支机房（独立执行）" {
+    :用本地数据训练，更新本地AI模型;
+    :在学习结果里加入随机扰动
+    防止别人从结果反推出原始数据;
+    :只把"学到了什么"上传总部
+    不上传任何用户原始数据;
+}
+
+partition "总部数据中心" {
+    :收集各地的学习心得;
+    :按各地用户量加权平均
+    得到更聪明的全局模型;
+}
+
+partition "灰度验证（图5详细）" {
+    :新模型先在5%用户上悄悄预测
+    不真正执行，只观察48小时;
+    :统计对比新旧模型效果;
+
+    if (新模型明显更好？\n（统计显著且提升>5%）) then (是 ✅)
+        :推给全部用户;
+    elseif (体验变差？) then (是 ⚠️)
+        :放弃新模型，自动回滚\n告警运维人员;
+        stop
+    else (效果不明显)
+        :再等24小时;
+    endif
+}
+
+:把新模型推送给各地机房
+各地机房热更新AI引擎（不需要重启）;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图5：灰度验证示意图（简易版）
+' ============================================================
+@startuml s2_fig5
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1A5276
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图5  灰度验证：新方案怎么安全推广</b></size>
+
+rectangle "所有用户的桌面会话" as ALL #EBF5FB
+
+rectangle "随机分组\n（每次会话独立随机）" as SPLIT #F5EEF8
+
+rectangle "**95% 正常用户**\n按旧方案正常使用\n不受任何影响" as OLD #EAFAF1
+
+rectangle "**5% 测试用户**\n表面上还是旧方案\n但后台悄悄记录：\n新方案会做什么决定" as NEW #FEF9E7
+
+rectangle "体验指标采集\n· 画面流畅度\n· 软件响应速度\n· 断线次数\n· 满意度评分" as METRICS #F5EEF8
+
+rectangle "统计分析\n比较两组用户的体验差异\n用t检验判断差异是否真实" as STAT #EBF5FB
+
+rectangle "发布决策\n✅ 新方案明显更好（>5%提升）→ 全量推广\n⚠️ 体验变差 → 自动放弃新方案\n⏳ 效果不明显 → 再观察24小时" as DECIDE #EAFAF1
+
+ALL --> SPLIT
+SPLIT --> OLD : 95%
+SPLIT --> NEW : 5%
+OLD --> METRICS : 实际体验数据
+NEW --> METRICS : 新旧方案对比数据
+METRICS --> STAT : 汇总48小时
+STAT --> DECIDE
+
+note bottom of NEW
+  关键设计：
+  5%测试用户完全无感知
+  新方案不对他们产生实际影响
+  只是在后台"偷看"新方案的预测
+  零风险验证
+end note
+
+note right of DECIDE
+  两个条件同时满足才推广：
+  ① 统计上真实有效（p<0.05）
+  ② 实际提升超过5%
+  避免"统计显著但实际没用"
+end note
+@enduml

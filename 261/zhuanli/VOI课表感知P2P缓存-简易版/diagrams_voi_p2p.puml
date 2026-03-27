@@ -1,0 +1,290 @@
+' ============================================================
+' 图1：系统总体架构图
+' ============================================================
+@startuml voi_p2p_fig1
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #2E86C1
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam packageBorderColor #AAAAAA
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图1  VOI课表感知与P2P缓存协作系统总体架构</b></size>
+
+package "☁️ 管理服务器" #EBF5FB {
+    rectangle "课程表/任务计划接入\n（从教务系统或手动配置导入）" as SCHEDULE
+    rectangle "应用-块映射库\n记录每个软件对应的OS镜像块清单" as APPMAP
+    rectangle "差量更新管理器\n计算新旧镜像版本之间的差量块" as DELTA
+    rectangle "缓存调度指令下发\n向终端下发预取任务和P2P邻居列表" as DISPATCH
+}
+
+package "💻 终端（同一局域网内多台）" #EAFAF1 {
+    rectangle "本地缓存模块\n已有块的本地磁盘缓存（含块ID和版本号）" as LCACHE
+    rectangle "P2P块请求模块\n先查局域网邻居是否有所需块\n再决定是否回源到服务器" as P2P
+    rectangle "缓存清单广播\n定期向局域网广播自己持有哪些块\n供其他终端查询" as ADVERT
+    rectangle "差量重建模块\n用旧缓存块 + 服务器推送的差量\n在本地重建出新版本块" as REBUILD
+}
+
+package "💾 存储服务器" #FEF9E7 {
+    rectangle "VOI系统镜像存储\n（完整镜像 + 各版本差量包）" as STORE
+}
+
+SCHEDULE --> APPMAP : 课程→软件映射
+APPMAP --> DISPATCH : 生成预取块清单
+DELTA --> DISPATCH : 差量包就绪通知
+DISPATCH --> LCACHE : 下发预取任务
+DISPATCH --> P2P : 下发邻居拓扑
+
+ADVERT --> P2P : 邻居持有块信息
+P2P --> LCACHE : 从邻居获取的块写入本地缓存
+P2P --> STORE : 邻居也没有时回源
+
+DELTA --> REBUILD : 推送差量包
+LCACHE --> REBUILD : 提供旧版本块
+REBUILD --> LCACHE : 重建后的新块写回缓存
+
+note right of P2P
+  优先级：
+  1. 本地缓存（最快）
+  2. 局域网邻居终端
+  3. 存储服务器（最后）
+end note
+
+note bottom of DELTA
+  仅传输变更部分
+  典型更新：镜像变化<5%
+  带宽节省>95%
+end note
+@enduml
+
+
+' ============================================================
+' 图2：课表感知的应用块预取流程图
+' ============================================================
+@startuml voi_p2p_fig2
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1E8449
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EAFAF1
+skinparam ActivityBorderColor #1E8449
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图2  课表感知的应用块精准预取流程</b></size>
+
+start
+
+:读取课程表（或历史应用启动记录）
+例：周一8:00  机房101  AutoCAD制图课
+    周一10:00 机房101  Python编程课;
+
+:查询应用-块映射库
+AutoCAD 对应块集合 B1,B2,B5,B9,B14等
+Python IDE 对应块集合 B3,B7,B11,B22等;
+
+:计算距下一课程开始的剩余时间;
+
+if (剩余时间在预取窗口内？\n（默认15~30分钟前）) then (是 ✅)
+
+    :获取机房内所有终端的本地缓存清单
+    （各终端定期上报持有的块ID列表）;
+
+    :对每台终端做差量计算
+    目标块集合 - 该终端已有块 = 需推送块集合;
+
+    :按块在课程中被访问的时序排序
+    越早需要的块优先推送（如启动必经块优先）;
+
+    :利用当前空闲带宽向各终端逐步推送
+    采用后台传输，不影响正在上课的机房;
+
+    :推送完成，记录本次预取覆盖率
+    覆盖率 = 成功预取块数 / 目标块总数;
+
+else (不在窗口期，按需读取)
+endif
+
+:课程结束后，统计本课实际访问的块集合
+与预测的块集合比对，更新应用-块映射库精度;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：终端间P2P缓存协作流程图
+' ============================================================
+@startuml voi_p2p_fig3
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #6C3483
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #F5EEF8
+skinparam ActivityBorderColor #6C3483
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+
+title <size:16><b>图3  终端间P2P缓存协作：邻居借块流程</b></size>
+
+start
+
+:终端A需要读取块X\n（本地缓存未命中）;
+
+:查询局域网邻居持有块信息表
+（由各终端定期广播的缓存清单汇聚而成）;
+
+if (局域网内有终端持有块X？) then (有 ✅)
+
+    :从持有块X的终端列表中\n选择网络延迟最低的终端B;
+
+    :向终端B发起块X的点对点请求
+    （局域网内传输，带宽充足，延迟<1ms）;
+
+    if (终端B响应成功？) then (成功 ✅)
+        :接收块X数据
+        写入本地磁盘缓存;
+        :向管理服务器上报本次P2P命中
+        更新缓存分布统计;
+        stop
+    else (终端B忙或失败)
+        :尝试邻居列表中的下一台终端;
+    endif
+
+else (局域网内无终端持有块X)
+endif
+
+:回源到存储服务器请求块X
+（降级处理，常规路径）;
+
+:块X写入本地缓存
+同时广播更新自己的缓存清单
+通知邻居"我现在有块X了";
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：镜像差量更新与增量缓存重建流程图
+' ============================================================
+@startuml voi_p2p_fig4
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1A5276
+skinparam ArrowThickness 2
+skinparam rectangleBorderThickness 2
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图4  镜像差量更新与增量缓存重建流程</b></size>
+
+rectangle "管理员发布新版本系统镜像\n（如添加了新软件、打了系统补丁）" as ADMIN #EBF5FB
+
+rectangle "差量计算引擎\n对比新旧镜像，找出所有发生变化的块\n输出：差量块列表 + 每块的二进制差量数据（Delta）" as DIFF #F5EEF8
+
+rectangle "分类处理" as CLASSIFY #EAFAF1
+
+rectangle "新增块\n旧版本中不存在的块\n完整内容直接推送" as NEW #FEF9E7
+
+rectangle "修改块\n旧版本中存在但内容变化的块\n只推送差量（旧块+差量→新块）" as MOD #FEF9E7
+
+rectangle "未变化块\n旧版本中存在且内容未变\n客户端本地缓存直接复用，无需传输" as SAME #EAFAF1
+
+rectangle "差量包下发到各终端\n（仅包含新增块 + 修改块的差量数据）" as PUSH #EBF5FB
+
+rectangle "终端本地差量重建\n对每个修改块：\n旧缓存块（本地读取）+ 差量数据 = 新版本块\n写回本地缓存并更新版本号" as REBUILD #F5EEF8
+
+rectangle "更新完成校验\n终端对比本地块版本号与服务器最新清单\n确认所有块均为最新版本" as VERIFY #EAFAF1
+
+ADMIN --> DIFF
+DIFF --> CLASSIFY
+CLASSIFY --> NEW
+CLASSIFY --> MOD
+CLASSIFY --> SAME
+NEW --> PUSH : 完整推送
+MOD --> PUSH : 差量推送
+SAME --> SAME : 本地复用，不传输
+PUSH --> REBUILD
+REBUILD --> VERIFY
+
+note right of DIFF
+  典型场景：
+  打一个系统安全补丁
+  整体镜像变化 < 1%
+  传统方式：重传整个镜像（几十GB）
+  本发明：只传变化的块（几十MB）
+  带宽节省 > 99%
+end note
+
+note bottom of REBUILD
+  重建在客户端本地完成
+  不占用存储服务器计算资源
+  各终端并行重建，互不影响
+end note
+@enduml
+
+
+' ============================================================
+' 图5：三机制协同工作时序图
+' ============================================================
+@startuml voi_p2p_fig5
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #884EA0
+skinparam ArrowThickness 2
+skinparam sequenceArrowThickness 2
+skinparam sequenceGroupBorderThickness 2
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图5  三机制协同工作时序（典型一天）</b></size>
+
+participant "管理服务器" as MGR
+participant "存储服务器" as STORE
+participant "终端A" as TA
+participant "终端B" as TB
+
+note over MGR, TB
+  07:45 — 距8:00上课还有15分钟（课表感知预取触发）
+end note
+
+MGR -> MGR : 读取课表：8:00 AutoCAD课\n查询AutoCAD对应块集合
+MGR -> TA : 下发预取任务（差量块列表）
+MGR -> TB : 下发预取任务（差量块列表）
+TA -> STORE : 请求块B1, B2（本地没有）
+STORE -> TA : 返回块B1, B2
+TA -> TA : 写入本地缓存\n广播：我有B1,B2了
+
+note over MGR, TB
+  08:00 — 上课，学生启动AutoCAD
+end note
+
+TB -> TB : 本地缓存命中B1（预取成功）✅
+TB -> TB : 本地缓存未命中B5
+TB -> TA : P2P请求块B5\n（查到终端A有）
+TA -> TB : 直接返回块B5\n（局域网传输，<1ms）
+TB -> TB : 写入本地缓存
+
+note over MGR, TB
+  12:00 — 管理员利用午休推送系统更新
+end note
+
+MGR -> MGR : 计算新旧镜像差量\n差量包仅3MB（原镜像20GB）
+MGR -> TA : 推送差量包（修改块B2的delta）
+MGR -> TB : 推送差量包（同上）
+TA -> TA : 旧B2 + delta = 新B2\n本地重建，写回缓存
+TB -> TB : 旧B2 + delta = 新B2\n本地重建，写回缓存
+
+note over MGR, TB
+  14:00 — 下午课，所有终端使用最新镜像版本
+  全程存储服务器I/O接近于零
+end note
+@enduml

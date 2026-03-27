@@ -1,0 +1,397 @@
+' ============================================================
+' 图1：系统总体架构图
+' ============================================================
+@startuml fig1_architecture
+skinparam backgroundColor #FFFFFF
+skinparam componentStyle rectangle
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam rectangleBorderColor #555555
+
+title 图1 基于应用负载预测与课程感知的VDI/VOI混合交付系统架构
+
+package "管控决策层（数据中心）" #EEF4FF {
+    [负载预测模块\nGPU需求预测模型\nP_gpu(t+Δ)] as LPM
+    [课程表解析模块\n教务系统接口\n三元映射表M] as CTPM
+    [预热调度模块\nT_pre动态计算\n批量推送调度] as PSM
+    [混合模式协调器\n进程位置管理\n桌面视图聚合] as HMC
+}
+
+package "镜像存储分发层" #F0FFF0 {
+    database "VOI分层镜像库" as IMGDB {
+        [基础OS层]
+        [GPU驱动层]
+        [应用软件层]
+        [用户差量层]
+    }
+    [差量计算引擎\nBlock-level Delta\nSHA-256校验] as DCE
+    [安全分发服务\nTLS 1.3\n并发推送] as SDS
+}
+
+package "终端执行层（教室终端）" #FFFBEE {
+    [客户端引导代理\nPXE/UEFI Boot\nVOI环境挂载] as CBA
+    [ALC采集与注入探针\n进程注入\n状态序列化] as ALC
+    [本地GPU调度器\nDirectX/OpenGL/CUDA\n显存管理] as LGPU
+    [混合桌面视图聚合器\nVDI窗口+VOI窗口\n统一显示] as MDVA
+}
+
+cloud "外部系统" #FFF0F0 {
+    [教务管理系统\n课程表/学生信息] as EMS
+    [VDI服务器集群\n服务端VM运行] as VDI
+    [个人云存储\n差量回写/读取] as PCS
+}
+
+LPM --> HMC : 切换决策指令
+CTPM --> PSM : 课程预热任务
+PSM --> SDS : 触发差量推送
+HMC --> VDI : 控制服务端VM
+HMC --> CBA : 控制本地VOI
+DCE --> SDS : 差量包
+IMGDB --> DCE : 镜像数据
+SDS --> CBA : 差量包下发
+CBA --> ALC : 启动探针
+ALC --> LGPU : 进程迁移
+CBA --> MDVA : VOI窗口
+VDI --> MDVA : RDP/BLAST流
+EMS --> CTPM : 课程表数据
+MDVA -.-> LPM : 特征采集反馈
+CBA --> PCS : 差量回写
+
+note right of LPM
+  采集特征：
+  · app_name / file_ext
+  · DX/OGL/CUDA调用频率
+  · 文件大小
+end note
+
+note right of CTPM
+  映射表示例：
+  CAD类 → VOI
+  考试类 → VDI
+  办公类 → VDI
+end note
+
+@enduml
+
+
+' ============================================================
+' 图2：应用负载预测与主动预迁移流程图
+' ============================================================
+@startuml fig2_prediction_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #555555
+skinparam ActivityBackgroundColor #EEF4FF
+skinparam DecisionBackgroundColor #FFF9C4
+skinparam ActivityDiamondFontSize 10
+
+title 图2 应用负载特征预测与主动预迁移流程
+
+start
+
+:VDI模式正常运行;
+
+repeat
+  :每5秒采集特征向量\nF(t)={app_name, file_ext,\ndx_calls/s, ogl_calls/s,\ncuda_calls/s, file_size};
+
+  :输入预测模型\n计算P_gpu(t+30s);
+
+  if (满足触发条件？\n①P_gpu>0.75\n②文件类型命中白名单且>100MB\n③API调用频率突增>300%) then (是)
+    break
+  else (否)
+    :继续监控;
+  endif
+repeat while (持续监控中)
+
+:查询终端GPU能力\n{显存, 缓存空间, 代理版本};
+
+if (终端满足要求？) then (是)
+else (否)
+  :记录日志，跳过本次切换\n继续VDI模式;
+  stop
+endif
+
+:T-30s：推送VOI差量包\n（GPU驱动层+目标应用层）\n典型大小<500MB;
+
+:终端后台静默挂载VOI环境\n进入"热备"状态\n（用户无感知，不切换显示）;
+
+:T-10s：确认预热完成\n终端返回READY信号;
+
+if (预热超时？\n(>25s无响应)) then (是)
+  :降级处理：\n继续VDI模式运行\n告警管理员;
+  stop
+else (否)
+endif
+
+:T=0s：监测到目标进程\n发起GPU密集型系统调用;
+
+partition "ALC采集（<2秒）" {
+  :向目标进程注入采集探针;
+  :采集文档状态{file_path, cursor_pos,\nunsaved_diff};
+  :采集渲染缓存{last_frame_buffer,\nviewport_params};
+  :采集撤销栈{最近32步操作};
+  :采集窗口布局{pos, size, z_order};
+  :序列化ALC数据\n（典型2~20MB）\nSHA-256校验;
+}
+
+:TLS 1.3加密传输ALC至终端\n（<1秒）;
+
+partition "VOI端状态恢复" {
+  :终端VOI中启动同名应用程序;
+  :注入ALC数据至目标进程;
+  :应用恢复至切换前精确状态;
+}
+
+:服务端目标进程释放资源\n其余应用继续VDI运行\n桌面视图聚合器合并两侧窗口;
+
+:✅ 切换完成\n用户感知延迟 < 3秒;
+
+:监控GPU任务完成状态;
+
+if (GPU任务结束？\n（进程退出或\nAPI调用频率持续60s低于阈值）) then (是)
+  :反向切换：VOI→VDI\n（对称流程）;
+else (否)
+  :继续本地VOI执行;
+endif
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：课程表驱动VOI预热调度流程图
+' ============================================================
+@startuml fig3_timetable_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #555555
+skinparam ActivityBackgroundColor #F0FFF0
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图3 课程表语义驱动的VOI预热调度流程
+
+start
+
+:每日0:00触发\n从教务管理系统拉取次日课程表;
+
+:解析为Course对象列表\n{course_id, subject_type, room_id,\nstart_time, duration,\nrequired_software[], student_count,\ngpu_intensive};
+
+:遍历课程列表;
+
+repeat
+  :取一门课程Course[i];
+
+  :查询三元映射表M\nM(subject_type, required_software);
+
+  if (delivery_mode=?) then
+    if (gpu_intensive=true\n或software命中VOI白名单) then (VOI)
+      :设定模式=VOI;
+    elseif (考试/锁屏场景) then (VDI强制)
+      :设定模式=VDI;
+    else (VDI默认)
+      :设定模式=VDI;
+    endif
+  endif
+
+  if (模式=VOI？) then (是)
+    :计算预热提前量\nT_pre=ceil((DeltaSize×TerminalCount)\n/(Bandwidth×0.8×ParallelFactor))+120s\n（基于历史数据自适应修正）;
+
+    :计算触发时刻\ntrigger_time = start_time - T_pre;
+
+    :创建预热调度任务\n写入调度队列;
+  else (否)
+    :记录为VDI模式\n无需预热;
+  endif
+
+repeat while (还有课程？) is (是)
+-> (否);
+
+:调度队列就绪\n等待触发时刻;
+
+:到达trigger_time;
+
+partition "批量预热执行" {
+  :获取room_id对应终端列表;
+  :并发推送VOI镜像差量包\n（基础OS层已缓存则跳过\n仅推送GPU驱动层+应用层差量）;
+  :加载各学生个人差量层\n（上次保存的配置和作业文件）;
+  :等待全部终端返回READY信号;
+
+  if (存在终端预热超时？) then (是)
+    :标记离线终端\n跳过（允许降级为VDI模式）\n告警管理员;
+  else (否)
+  endif
+}
+
+:管控台显示教室所有终端\n绿色就绪状态✅\n（已在start_time前完成）;
+
+:课程正常进行\n终端以VOI模式运行\n本地GPU执行图形应用;
+
+:到达 start_time + duration（下课）;
+
+partition "下课自动清理" {
+  :各终端执行差量回写\n（仅新增/修改块写回个人云存储）;
+  :清除终端本地个性化层;
+  :恢复基准镜像状态;
+  :释放服务端预留资源;
+  :生成课程运营报告\n{各终端切换耗时, 资源利用率, 异常事件};
+}
+
+:✅ 本课程周期结束;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：单应用进程粒度混合桌面示意图
+' ============================================================
+@startuml fig4_hybrid_desktop
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam componentStyle rectangle
+skinparam ArrowColor #333333
+
+title 图4 单应用进程粒度混合执行模式示意图
+
+frame "用户桌面（统一视图）" #FFFBEE {
+
+    package "VDI模式运行（服务端执行）" #EEF4FF {
+        [Chrome浏览器\n进程: chrome.exe\n⚡服务端CPU] as APP_BROWSER
+        [Outlook邮件\n进程: outlook.exe\n⚡服务端CPU] as APP_MAIL
+        [Word文档\n进程: winword.exe\n⚡服务端CPU] as APP_WORD
+    }
+
+    package "VOI模式运行（本地GPU执行）" #F0FFF0 {
+        [AutoCAD 2024\n进程: acad.exe\n🎮本地GPU: RTX 4060] as APP_CAD
+        [Blender\n进程: blender.exe\n🎮本地GPU: RTX 4060] as APP_BLENDER
+    }
+
+    [混合桌面视图聚合器\nMDVA] as MDVA #FFF9C4
+}
+
+node "数据中心VDI服务器" #EEF4FF {
+    [服务端VM\n(chrome, outlook, winword)] as SERVER_VM
+}
+
+node "本地终端" #F0FFF0 {
+    [VOI本地实例\n(acad, blender)] as LOCAL_VOI
+    [本地GPU\nRTX 4060 8GB] as LOCAL_GPU
+    [客户端引导代理] as CBA
+    [ALC注入探针] as PROBE
+}
+
+SERVER_VM --> MDVA : RDP/BLAST显示流
+LOCAL_VOI --> MDVA : 本地窗口句柄
+LOCAL_GPU --> LOCAL_VOI : GPU硬件调用
+PROBE --> LOCAL_VOI : ALC状态注入
+CBA --> LOCAL_VOI : 引导/管理
+APP_BROWSER .> SERVER_VM : 运行于
+APP_MAIL .> SERVER_VM : 运行于
+APP_WORD .> SERVER_VM : 运行于
+APP_CAD .> LOCAL_VOI : 运行于
+APP_BLENDER .> LOCAL_VOI : 运行于
+
+note bottom of MDVA
+  聚合器将来自服务端的RDP流窗口
+  和来自本地VOI的原生窗口
+  统一嵌入同一桌面环境
+  用户无感知两侧来源差异
+end note
+
+note right of LOCAL_GPU
+  AutoCAD渲染性能对比:
+  VDI模式(vGPU): ~8 FPS
+  VOI本地GPU模式: ~120 FPS
+  提升约15倍
+end note
+@enduml
+
+
+' ============================================================
+' 图5：ALC数据结构与采集注入示意图
+' ============================================================
+@startuml fig5_alc_structure
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 10
+skinparam classBackgroundColor #EEF4FF
+skinparam classBorderColor #555555
+skinparam ArrowColor #333333
+skinparam sequenceLifeLineBorderColor #555555
+
+title 图5 ALC数据结构与采集注入时序图
+
+participant "服务端\nVDI VM" as SERVER
+participant "ALC采集探针\n(进程注入)" as PROBE
+participant "管控决策层\n协调器" as CTRL
+participant "TLS 1.3\n加密信道" as TLS
+participant "终端\nVOI实例" as CLIENT
+participant "ALC注入模块\n(目标应用进程)" as INJECT
+
+SERVER -> PROBE: 注入探针至\ntarget_process
+activate PROBE
+
+PROBE -> PROBE: 采集doc_state\n{file_path, cursor_pos,\nselection_range,\nunsaved_diff}
+
+PROBE -> PROBE: 采集render_cache\n{last_frame_buffer,\nviewport_params,\ncamera_matrix}
+
+PROBE -> PROBE: 采集undo_stack\n[最近32步操作序列]
+
+PROBE -> PROBE: 采集clipboard\n{content_type,\ncontent_hash}
+
+PROBE -> PROBE: 采集window_layout\n{pos, size, z_order,\nsplit_config}
+
+PROBE -> PROBE: JSON序列化\nSHA-256完整性校验\n典型大小: 2~20MB
+
+PROBE -> CTRL: ALC数据包\n+ 校验哈希
+deactivate PROBE
+
+CTRL -> TLS: 加密传输\nALC数据包
+TLS -> CLIENT: 解密接收
+note right of TLS: 传输耗时 < 1秒\n(局域网环境)
+
+CLIENT -> INJECT: 在VOI中\n启动目标应用程序
+activate INJECT
+
+INJECT -> INJECT: 等待应用初始化完成\n（进程就绪信号）
+
+INJECT -> INJECT: 写入doc_state\n→ 恢复文档光标/选区
+
+INJECT -> INJECT: 写入render_cache\n→ 恢复视口/摄像机参数
+
+INJECT -> INJECT: 写入undo_stack\n→ 恢复操作历史
+
+INJECT -> INJECT: 写入clipboard\n→ 恢复剪贴板
+
+INJECT -> INJECT: 写入window_layout\n→ 恢复窗口位置尺寸
+
+INJECT -> CLIENT: 注入完成\n应用恢复就绪
+deactivate INJECT
+
+CLIENT -> CTRL: 切换成功确认
+
+CTRL -> SERVER: 释放服务端\n目标进程资源
+
+note over SERVER, CLIENT
+  全流程耗时 < 3秒（局域网）
+  用户不感知切换过程
+  其他应用不受影响
+end note
+
+legend right
+  |= 数据类型 |= 典型大小 |
+  | doc_state | 10KB~5MB |
+  | render_cache | 1MB~15MB |
+  | undo_stack | 50KB~500KB |
+  | clipboard | <1MB |
+  | window_layout | <10KB |
+  | **合计** | **2MB~20MB** |
+endlegend
+
+@enduml

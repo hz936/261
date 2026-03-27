@@ -1,0 +1,307 @@
+' ============================================================
+' 图1：系统总体架构图（简化版）
+' ============================================================
+@startuml fig1_architecture_simple
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #4A90D9
+skinparam ArrowThickness 2
+skinparam rectangleBorderColor #4A90D9
+skinparam rectangleBorderThickness 2
+skinparam rectangleBackgroundColor #EBF5FB
+skinparam packageBorderColor #888888
+skinparam packageBackgroundColor #FAFAFA
+skinparam noteBorderColor #F0A500
+skinparam noteBackgroundColor #FFF8E1
+
+title <size:16><b>图1  系统总体架构</b></size>
+
+package "☁️  数据中心" {
+    rectangle "**决策大脑**\n判断什么时候切换\n切换到哪种模式" as BRAIN #D6EAF8
+    rectangle "**镜像仓库**\n存放各种OS镜像\n按需打包差量" as REPO #D5F5E3
+    rectangle "**VDI 服务器**\n运行用户虚拟桌面\n（普通应用在这里跑）" as VDI #F9EBEA
+}
+
+package "🏫  教室 / 终端侧" {
+    rectangle "**终端引导代理**\n接收镜像、启动VOI\n管理本地环境" as AGENT #FEF9E7
+    rectangle "**本地 GPU**\n运行图形密集应用\n（AutoCAD等在这里跑）" as GPU #E8F8F5
+    rectangle "**桌面聚合显示**\n把 VDI 窗口和本地窗口\n合并成一个桌面" as DISPLAY #F5EEF8
+}
+
+database "📅  教务系统\n课程表 / 学生信息" as EMS #FFFDE7
+
+EMS --> BRAIN : 提供课程表
+BRAIN --> REPO : 下发预热指令
+REPO --> AGENT : 推送差量镜像包
+BRAIN --> VDI : 控制服务端 VM
+BRAIN --> AGENT : 控制本地 VOI
+AGENT --> GPU : 启动本地应用
+VDI --> DISPLAY : 远程桌面流
+GPU --> DISPLAY : 本地窗口
+DISPLAY --> DISPLAY : 用户看到\n统一桌面
+
+note bottom of BRAIN
+  📌 三种触发方式：
+  1. 检测到要用 GPU 软件
+  2. 课程表时间到了
+  3. 网络变差了
+end note
+@enduml
+
+
+' ============================================================
+' 图2：GPU 预测与主动切换流程（简化版）
+' ============================================================
+@startuml fig2_prediction_simple
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #2E86C1
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EBF5FB
+skinparam ActivityBorderColor #2E86C1
+skinparam ActivityBorderThickness 2
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+skinparam ActivityDiamondFontSize 12
+skinparam PartitionBackgroundColor #FDFEFE
+skinparam PartitionBorderColor #AAB7B8
+
+title <size:16><b>图2  智能预测切换流程</b></size>\n<size:12>（在用户感知之前，提前完成切换准备）</size>
+
+start
+
+:用户正在 **VDI 模式**下使用桌面;
+
+partition "🔍  持续监测（后台静默）" {
+    :每 5 秒观察一次用户操作\n● 打开了什么软件？\n● 文件是 .dwg / .psd / .mp4 吗？\n● GPU 相关接口调用多吗？;
+}
+
+if (预测到 30 秒内\n会用到 GPU 软件？) then (是 ✅)
+else (否，继续监测)
+    :继续 VDI 正常使用;
+    stop
+endif
+
+if (本地电脑\n有独立 GPU？) then (有 ✅)
+else (没有)
+    :保持 VDI 模式\n（无法切换）;
+    stop
+endif
+
+partition "⚙️  后台悄悄准备（用户完全无感知）" {
+    :**提前 30 秒**\n向本地电脑推送轻量差量包\n（只推 GPU 驱动层 + 目标应用，通常 < 500MB）;
+    :**提前 10 秒**\n本地 VOI 环境挂载完毕\n进入"热备"状态，等待接管;
+}
+
+:**用户点击 AutoCAD / Blender 等图形软件**\n（此刻触发真正切换）;
+
+partition "📦  快速保存工作状态（< 2 秒）" {
+    :保存当前工作状态：\n● 文档光标位置\n● 窗口布局\n● 剪贴板内容\n● 最近操作记录\n<color:#888>（数据量很小，2~20MB）</color>;
+}
+
+:加密传到本地电脑\n本地应用恢复刚才的工作状态;
+
+:✅ **切换完成！**\n图形软件在本地 GPU 运行（流畅）\n其他软件继续在 VDI 运行（不受影响）\n用户感受不到任何中断;
+
+note right
+  💡 性能对比
+  ──────────────
+  VDI 模式：约 8 FPS
+  本地 GPU：约 120 FPS
+  提升约 **15 倍**
+end note
+
+:用完 GPU 软件后\n自动切换回 VDI 模式;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：课程表自动预热流程（简化版）
+' ============================================================
+@startuml fig3_timetable_simple
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #1E8449
+skinparam ArrowThickness 2
+skinparam ActivityBackgroundColor #EAFAF1
+skinparam ActivityBorderColor #1E8449
+skinparam ActivityBorderThickness 2
+skinparam DecisionBackgroundColor #FEF9E7
+skinparam DecisionBorderColor #F0A500
+skinparam ActivityDiamondFontSize 12
+
+title <size:16><b>图3  课程表自动预热流程</b></size>\n<size:12>（每天自动运行，无需人工干预）</size>
+
+start
+
+:📅 每天凌晨 0 点\n自动从教务系统拉取明日课程表;
+
+:分析每节课的需求\n● 上什么课？\n● 几点开始？\n● 教室在哪？\n● 需要哪些软件？;
+
+if (这节课需要\nAutoCAD / Blender\n等图形软件？) then (需要 ✅)
+    :设定交付模式 = **VOI**\n（本地 GPU 执行，画面流畅）;
+elseif (这是考试场景？) then (是)
+    :设定交付模式 = **VDI**\n（数据不落地，安全管控）;
+else (普通课程)
+    :设定交付模式 = **VDI**\n（正常桌面云即可）;
+endif
+
+if (需要切换为 VOI？) then (是 ✅)
+
+    :计算提前准备时间\n（根据终端数量 + 网络带宽自动估算\n通常提前 15~30 分钟）;
+
+    :到达预热时刻 ⏰\n向该教室所有终端\n**自动推送镜像差量包**;
+
+    :加载每位同学的\n个人数据（上次保存的作业）;
+
+    if (所有终端\n准备好了？) then (是 ✅)
+        :管控台显示\n🟢 全部就绪;
+    else (有终端超时)
+        :标记该终端\n降级为 VDI 模式\n📧 通知管理员;
+    endif
+
+else (无需预热)
+    :正常上课;
+endif
+
+:🎓 **上课！**\n图形类课程在本地 GPU 流畅运行\n考试课程数据安全隔离;
+
+:⏰ **下课自动清理**\n① 同学数据保存到个人云端\n② 清除本地临时数据\n③ 终端恢复出厂状态\n④ 生成本次课程使用报告;
+
+:✅ 一切准备好\n等待下一节课;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：混合桌面示意图（简化版）
+' ============================================================
+@startuml fig4_hybrid_simple
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #6C3483
+skinparam ArrowThickness 2
+skinparam rectangleBorderColor #888888
+skinparam rectangleBorderThickness 2
+skinparam packageBorderColor #AAAAAA
+skinparam noteBorderColor #F0A500
+skinparam noteBackgroundColor #FFF8E1
+
+title <size:16><b>图4  同一桌面，两种模式同时运行</b></size>
+
+package "👁️  用户看到的桌面（统一界面，感知不到差异）" {
+
+    package "📡 这些应用在服务器上跑  →  数据不落地" #EBF5FB {
+        rectangle "📧 Outlook\n邮件" as MAIL
+        rectangle "🌐 Chrome\n浏览器" as IE
+        rectangle "📝 Word\n文档" as WORD
+    }
+
+    package "🖥️ 这些应用在本地 GPU 跑  →  画面流畅" #EAFAF1 {
+        rectangle "📐 AutoCAD\n工程制图" as CAD
+        rectangle "🎨 Blender\n3D 建模" as BLD
+    }
+
+    rectangle "**桌面聚合器**\n把两边的窗口拼在一起\n用户不知道哪个在哪里跑" as MERGE #F5EEF8
+}
+
+node "🏢 数据中心\nVDI 服务器" as SERVER #EBF5FB
+node "💻 本地电脑\nRTX 4060 GPU" as LOCAL #EAFAF1
+
+MAIL .up.> SERVER : 运行于服务端
+IE   .up.> SERVER : 运行于服务端
+WORD .up.> SERVER : 运行于服务端
+
+CAD  .up.> LOCAL  : 运行于本地 GPU
+BLD  .up.> LOCAL  : 运行于本地 GPU
+
+SERVER --> MERGE : 远程图像流
+LOCAL  --> MERGE : 本地窗口
+
+note bottom of MERGE
+  💡 核心创新：
+  同一个用户，同一个桌面
+  不同应用按需选择最优运行位置
+  既保证安全，又保证性能
+end note
+
+note right of LOCAL
+  AutoCAD 性能对比：
+  VDI 模式 ≈ 8 FPS 😢
+  本地 GPU ≈ 120 FPS 🚀
+end note
+@enduml
+
+
+' ============================================================
+' 图5：ALC 状态保存与恢复示意图（简化版）
+' ============================================================
+@startuml fig5_alc_simple
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 13
+skinparam ArrowColor #884EA0
+skinparam ArrowThickness 2
+skinparam sequenceLifeLineBorderColor #888888
+skinparam sequenceLifeLineBorderThickness 2
+skinparam sequenceParticipantBackgroundColor #EBF5FB
+skinparam sequenceParticipantBorderColor #4A90D9
+skinparam sequenceArrowFontSize 12
+skinparam noteBackgroundColor #FFF8E1
+skinparam noteBorderColor #F0A500
+
+title <size:16><b>图5  切换时如何做到"无感知"</b></size>\n<size:12>（类似游戏存档 → 换电脑 → 读档，状态完全一致）</size>
+
+participant "**服务端**\n（VDI 运行中）" as S
+participant "**存档模块**\n（ALC 探针）" as ALC
+participant "**本地终端**\n（VOI 就绪）" as C
+
+== 第一步：悄悄存档（用户不感知，< 2 秒）==
+
+S -> ALC : 触发存档
+activate ALC #D5E8D4
+
+ALC -> ALC : 📄 记录文档状态\n（光标在哪、改了什么）
+ALC -> ALC : 🖼️ 记录画面状态\n（视角、缩放比例）
+ALC -> ALC : ↩️ 记录操作历史\n（最近32步可以撤销）
+ALC -> ALC : 📋 记录剪贴板
+ALC -> ALC : 🪟 记录窗口位置
+
+ALC -> S : 存档完成\n<color:#888>（数据量仅 2~20MB）</color>
+deactivate ALC
+
+== 第二步：快速传到本地（< 1 秒）==
+
+S -> C : 🔒 加密发送存档数据
+
+note over S, C
+  走局域网内网
+  传输速度很快
+end note
+
+== 第三步：本地读档恢复（< 1 秒）==
+
+activate C #D5E8D4
+C -> C : 打开同一个软件
+C -> C : 📄 恢复文档光标位置
+C -> C : 🖼️ 恢复视角和缩放
+C -> C : ↩️ 恢复操作历史
+C -> C : 🪟 恢复窗口布局
+C -> S : ✅ 恢复完成
+deactivate C
+
+S -> S : 释放服务端资源
+
+note over S, C
+  <b>全程不到 3 秒</b>
+  用户感觉就像什么都没发生
+  软件还在，文件还在，操作历史还在
+end note
+@enduml

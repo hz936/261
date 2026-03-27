@@ -1,0 +1,190 @@
+' ============================================================
+' 图1：系统整体组成示意图
+' ============================================================
+@startuml p4_fig1_architecture
+skinparam backgroundColor #FFFFFF
+skinparam componentStyle rectangle
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+
+title 图1 系统整体组成示意图
+
+package "管理服务器" #EEF4FF {
+    [网络检测模块\n定期探测各终端状态] as NDM
+    [配置策略模块\n生成修复方案] as CPM
+    [配置下发模块\n推送配置至终端] as CDM
+    [配置历史库\n保存各终端配置快照] as CHD
+}
+
+package "受管终端（示例：机房PC）" #FFFBEE {
+    [终端代理程序\n接收指令/执行配置/上报状态] as AGENT
+    [本地网络配置\nIP / 网关 / DNS] as NETCFG
+}
+
+database "DHCP服务器\n管理IP地址池" as DHCP
+database "DNS服务器\n主备两组" as DNSSVR
+[网关设备\n192.168.x.1] as GW
+
+NDM --> AGENT : 发送检测请求\n(ARP/Ping/DNS探测)
+AGENT --> NDM : 返回状态结果
+NDM --> CPM : 上报异常终端列表
+CPM --> CDM : 生成修复配置
+CDM --> AGENT : 下发新配置
+AGENT --> NETCFG : 应用配置
+CHD --> CDM : 查询/写入快照
+CDM --> DHCP : 更新IP租约
+AGENT --> DNSSVR : DNS检测请求
+AGENT --> GW : Ping网关
+
+note right of NDM
+  检测周期：默认60秒
+  检测项目：
+  · ARP扫描（IP冲突）
+  · Ping网关（网关可达）
+  · DNS解析（域名服务）
+end note
+
+note right of CHD
+  每次下发前保存快照
+  修复失败时用于回退
+end note
+
+@enduml
+
+
+' ============================================================
+' 图2：网络状态检测与自动修复流程图
+' ============================================================
+@startuml p4_fig2_repair_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBackgroundColor #EEF4FF
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图2 网络状态检测与自动修复流程
+
+start
+
+:服务器启动定期检测任务\n（默认每60秒一轮）;
+
+:获取所有在线终端列表;
+
+:对每台终端执行三项检测\n① ARP扫描：检测IP是否与其他终端冲突\n② Ping网关：连续5次，判断网关是否可达\n③ DNS查询：发起域名解析，判断是否正常;
+
+if (是否发现异常终端？) then (否)
+  :本轮检测正常\n记录日志;
+  stop
+else (是)
+endif
+
+:汇总异常终端列表\n标记故障类型\n（IP冲突 / 网关不可达 / DNS异常）;
+
+:保存异常终端的当前配置快照\n写入配置历史库;
+
+:根据故障类型生成修复配置\n· IP冲突 → 分配新的空闲IP\n· 网关不可达 → 重新下发正确网关\n· DNS异常 → 切换为备用DNS地址;
+
+:将修复配置下发至对应终端\n终端代理程序接收并执行;
+
+:等待30秒;
+
+:对修复过的终端重新执行检测;
+
+if (检测是否通过？) then (是)
+  :修复成功\n更新配置历史库\n记录修复日志;
+else (否)
+  :修复失败\n执行回退流程（见图3）;
+endif
+
+stop
+@enduml
+
+
+' ============================================================
+' 图3：修复失败时的配置回退流程图
+' ============================================================
+@startuml p4_fig3_rollback_flow
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBackgroundColor #F0FFF0
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图3 修复失败时的配置回退流程
+
+start
+
+:修复验证失败\n（下发新配置后30秒仍异常）;
+
+:从配置历史库取出该终端\n修复前保存的配置快照\n（IP / 网关 / DNS 原始值）;
+
+:将原始配置重新下发至终端;
+
+:终端代理程序恢复原始配置;
+
+:等待15秒后再次检测;
+
+if (终端恢复到修复前状态？) then (是)
+  :回退成功;
+else (否)
+  :回退也失败\n标记该终端为"待人工处理";
+endif
+
+:生成告警通知\n推送给管理员\n内容包括：\n· 终端编号和IP\n· 故障类型描述\n· 已尝试的修复记录\n· 当前终端状态;
+
+stop
+@enduml
+
+
+' ============================================================
+' 图4：IP冲突检测与处理流程图
+' ============================================================
+@startuml p4_fig4_ip_conflict
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 11
+skinparam ArrowColor #333333
+skinparam ActivityBackgroundColor #FFFBEE
+skinparam DecisionBackgroundColor #FFF9C4
+
+title 图4 IP冲突检测与处理流程
+
+start
+
+:服务器对子网发送ARP扫描;
+
+:收集所有终端响应\n记录 IP → MAC 对应关系;
+
+if (是否存在同一IP\n对应多个MAC地址？) then (否)
+  :无IP冲突\n本轮检测结束;
+  stop
+else (是)
+endif
+
+:记录冲突IP地址\n和对应的冲突终端列表;
+
+:查询IP地址管理表\n找到一个空闲的可用IP;
+
+:选定需要修改IP的终端\n（通常为后加入网络的一方）;
+
+:向选定终端下发新IP地址;
+
+:终端代理程序应用新IP\n并向服务器回复确认;
+
+:服务器更新IP地址管理表\n标记该IP已分配;
+
+:通知DHCP服务器\n更新对应租约绑定;
+
+:等待30秒后重新ARP扫描;
+
+if (冲突是否消除？) then (是)
+  :处理成功\n记录日志;
+else (否)
+  :执行回退流程\n告警管理员;
+endif
+
+stop
+@enduml

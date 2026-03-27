@@ -1,0 +1,162 @@
+请先在运行模拟器的机器上执行这个脚本，确认广播内容：
+  # test_udp.py
+  import socket, json
+  sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+  sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+  sock.bind(('0.0.0.0', 65000))
+  print("等待 UDP 广播...")
+  while True:
+      data, addr = sock.recvfrom(1024)
+      print(f"来自 {addr}: {data.decode()}")
+
+  看输出的 ip 字段是 192.168.3.11 还是 192.168.3.102。
+
+  同时快速验证 HTTP 端口是否可达：
+  curl -X POST http://192.168.3.102:3001/api/terminal/heartbeat \
+    -H "Content-Type: application/json" \
+    -d '{"terminal_id":"test-001","name":"test","ip":"192.168.3.201","mac":"52:54:00:AB:00:01","screenshot":"","BroadcastStatus":"off","timestamp":"2026-03-11 12:00:00"}'
+
+  把结果告诉我，我来判断是广播 ip 字段问题还是网络不通问题。
+
+✻ Cogitated for 34s
+
+❯ 等待 UDP 广播...                                                                                                                                                                                    '192.168.3.102', 51247): {"ip":"192.168.3.102","name":"VDIServer","interval":7,"httpPort":3001}                                                                                                 curl -X POST http://192.168.3.102:3001/api/terminal/heartbeat \                                                                                                                                       >     -H "Content-Type: application/json" \                                                                                                                                                           >     -d '{"terminal_id":"test-001","name":"test","ip":"192.168.3.201","mac":"52:54:00:AB:00:01","screenshot":"","BroadcastStatus":"off","timestamp":"2026-03-11 12:00:00"}'
+{"success":true,"message":"心跳接收成功","terminal_id":"test-001","thumbnailRefreshInterval":7,"broadcastSettings":{"version":1,"frameRate":15,"quality":75,"encoding":"soft","audioEnabled":false,"u
+pdatedAt":"2026-03-11T09:32:28.850Z"},"timestamp":"2026-03-11T10:32:22.504Z"}root@node21:/var/log/ics#
+
+
+● 网络完全通！UDP 能收到且 HTTP POST 成功。问题很清楚了：
+
+  广播实际内容是 {"ip":"192.168.3.102","httpPort":3001,"interval":7}，和代码完全匹配。
+  现在只需要把模拟器部署到 Ubuntu 机器（node21）上运行即可：
+
+  # 1. 安装依赖
+  pip install pika paramiko requests
+
+  # 2. 把 terminal_simulator.py 和 certs/ 目录传到 node21
+  # 在 Windows 上执行：
+  scp -r F:/261/terminial_261/terminal_simulator.py root@node21的IP:/root/
+  scp -r F:/261/terminial_261/certs/ root@node21的IP:/root/certs/
+
+  # 3. 在 node21 上运行
+  python3 terminal_simulator.py
+
+  运行后你会看到：
+  请输入要创建的虚拟终端数量（q 退出）: 3
+  ...
+  [icsEdu] 已绑定 UDP:65000，等待广播...
+  [icsEdu] 收到广播 from ('192.168.3.102', ...): {'ip': '192.168.3.102', 'httpPort': 3001, 'interval': 7}
+  [ICS-SIM-001] icsEdu 心跳已启动 → http://192.168.3.102:3001 interval=7s
+
+  教育软件那边就能看到虚拟终端出现了。
+
+  ---
+  node21 的 IP 是多少？ 如果不是 192.168.3.x 开头，certs 下载那步 SSH 到 192.168.3.20 会有问题，我先确认一下。
+
+✻ Crunched for 1m 1s
+
+❯ 我不明白，我不是把终端假数据已经创建到node21了，为什么我的教育软件扫不到，还需要在node21去执行呢
+
+● 明白了，这是个概念问题，我来解释清楚：
+
+  ICS 系统（RabbitMQ）和教育软件是两套完全独立的系统，互不相知。
+  ICS 系统（RabbitMQ）         教育软件（icsEduCore）
+  ─────────────────────        ──────────────────────
+  通过 RabbitMQ 注册终端  ≠    通过 UDP广播 发现终端
+  数据存在数据库里             数据在内存里，重启就清空
+
+  终端注册进 ICS ✓             教育软件：我不认识它，
+                               因为它没有回应我的广播
+
+  教育软件发现终端的唯一方式：
+  教育软件广播 UDP → 终端机器上必须有进程在跑 → 进程收到广播 → HTTP 回报自己
+
+  你现在的情况：
+  node21 上的虚拟终端记录     只是数据库里的数据
+                              没有任何进程在监听 UDP:65000
+                              所以教育软件广播出去 → 没人回应 → 扫不到
+
+  要让教育软件扫到，必须：
+  node21 上跑 terminal_simulator.py
+      ↓
+  它监听 UDP:65000
+      ↓
+  收到教育软件广播
+      ↓
+  代替那些虚拟终端向教育软件回报心跳
+
+  一句话：simulator.py 必须持续运行，它就是那些虚拟终端的"身体"，不跑就没有任何进程响应教育软件的广播。
+
+
+
+
+ 实现方案
+                                                                                                                                                                                                        新增 ScreenBroadcastReceiver 类（两种模式）
+                                                                                                                                                                                                        ┌──────────────────────────┬──────────┬────────────────────────────────────────────────┐
+  │           模式           │   触发   │                      效果                      │
+  ├──────────────────────────┼──────────┼────────────────────────────────────────────────┤
+  │ 状态模拟（默认）         │ 收到指令 │ 仅更新 BroadcastStatus 字段，无子进程          │
+  ├──────────────────────────┼──────────┼────────────────────────────────────────────────┤
+  │ 真实接收（--use-ffmpeg） │ 收到指令 │ 额外启动 ffmpeg -f null 子进程真实连接 RTSP 流 │
+  └──────────────────────────┴──────────┴────────────────────────────────────────────────┘
+
+  新增三个 iDesktopAS 指令处理
+
+  ┌──────────────────┬─────────────────────────────────────────────────┬────────────────────┐
+  │       func       │                     params                      │        说明        │
+  ├──────────────────┼─────────────────────────────────────────────────┼────────────────────┤
+  │ screen_broadcast │ {"action": "start"/"stop", "url": "rtsp://..."} │ 主要格式，统一入口 │
+  ├──────────────────┼─────────────────────────────────────────────────┼────────────────────┤
+  │ start_broadcast  │ {"url": "rtsp://..."}                           │ 备用格式           │
+  ├──────────────────┼─────────────────────────────────────────────────┼────────────────────┤
+  │ stop_broadcast   │ {}                                              │ 备用格式           │
+  └──────────────────┴─────────────────────────────────────────────────┴────────────────────┘
+
+  数据流
+
+  iDesktopAS RabbitMQ 消息
+    └── IDesktopASListener._on_screen_broadcast()
+          └── ScreenBroadcastReceiver.start(url)
+                ├── self._status = "on"
+                └── [可选] subprocess ffmpeg -rtsp_transport tcp -i url -f null -
+
+  IcsEduHeartbeat._post_heartbeat()
+    └── BroadcastStatus = bcast_rx.broadcast_status  ← 动态读取 "on"/"off"
+          └── POST /api/terminal/heartbeat
+
+  使用方式
+
+  # 纯状态模拟（推荐，无额外依赖）
+  python terminal_simulator.py --count 5
+
+  # 真实 ffmpeg 子进程接收（需要 ffmpeg 在 PATH）
+  python terminal_simulator.py --count 5 --use-ffmpeg
+
+  若服务端下发 URL 为空，自动回退到 rtsp://{teacher_ip}:18554/screen（从 params 里取 teacher_ip）。
+
+
+
+   完成。现在只需要一条命令：
+                                                                                                                                                                                                        python terminal_simulator.py --count 5 --use-ffmpeg --auto-broadcast
+                                                                                                                                                                                                        完整流程对照：
+  ┌─────────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────┐
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  │              日志事件               │                                   代码行为                                    │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 推流程序已运行                      │ BroadcastController.start_push_stream() 启动 gdigrab FFmpeg 子进程            │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 等待 N 秒                           │ --broadcast-delay 5（可调，默认 5 秒）                                        │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 发送屏幕广播启动请求                │ start_broadcast(terminal_ids) POST /lf/broadcast/start                        │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 服务端发 iDesktopAS start_broadcast │ IDesktopASListener._on_start_broadcast() 触发 ScreenBroadcastReceiver.start() │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 终端 ffmpeg 连接 RTSP               │ --use-ffmpeg 时真实建立连接                                                   │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ 心跳 BroadcastStatus: "on"          │ IcsEduHeartbeat 读 broadcast_status                                           │
+  ├─────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ Ctrl+C                              │ 调 stop_broadcast() + stop_push_stream() 清理                                 │
+  └─────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────┘
+
+  如果教师机 IP 不是自动检测到的正确 IP，加 --teacher-ip 192.168.3.102 手动指定。
+
